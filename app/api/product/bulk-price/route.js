@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticated, unauthorized } from '@/lib/auth';
-import { getProductsByKeys, listMatchingProducts } from '@/lib/queries';
+import { getProductsByKeys, listFilteredProducts } from '@/lib/queries';
 import { bulkUpdatePrices, nextBulkPrice } from '@/lib/productWrite';
 
 export const dynamic = 'force-dynamic';
@@ -39,12 +39,14 @@ export async function POST(request) {
 
     let rows = [];
     if (scope === 'filtered') {
-      const listed = await listMatchingProducts({
+      const listed = await listFilteredProducts({
         store: body.filters?.store || 'all',
         q: body.filters?.q || '',
         stock: body.filters?.stock || 'all',
         published: body.filters?.published || 'all',
         priceCompare: body.filters?.priceCompare || 'all',
+        belowKind: body.filters?.belowKind || '',
+        belowAmount: body.filters?.belowAmount || '',
       });
       rows = listed.products;
     } else {

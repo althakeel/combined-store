@@ -3,7 +3,13 @@
 import { useEffect, useState } from 'react';
 import Shell from '@/components/Shell';
 import FilterChips from '@/components/FilterChips';
+import DropDown from '@/components/DropDown';
 import { money, statusClass, when } from '@/lib/format';
+
+function statusLabel(value) {
+  if (!value || value === 'ALL') return 'All statuses';
+  return String(value).replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
 
 export default function OrdersPage() {
   const [store, setStore] = useState('all');
@@ -14,6 +20,7 @@ export default function OrdersPage() {
   const [selected, setSelected] = useState(null);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const filtersOn = store !== 'all' || status !== 'ALL' || Boolean(search);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -52,30 +59,62 @@ export default function OrdersPage() {
 
   return (
     <Shell title="Orders" subtitle="See Store1920 and Hamody orders together, or filter by store.">
-      <div className="toolbar filters">
-        <FilterChips
-          value={store}
-          onChange={(value) => { setStore(value); setPage(1); }}
-          options={[
-            { value: 'all', label: 'All stores' },
-            { value: 'store1920', label: 'Store1920' },
-            { value: 'hamody', label: 'Hamody' },
-          ]}
-        />
-        <FilterChips
-          value={status}
-          onChange={(value) => { setStatus(value); setPage(1); }}
-          options={[
-            { value: 'ALL', label: 'All statuses' },
-            ...((data?.statuses || []).map((value) => ({ value, label: value }))),
-          ]}
-        />
-        <input
-          value={q}
-          onChange={(event) => setQ(event.target.value)}
-          placeholder="Search order, name, phone"
-        />
+      <div className="order-filters">
+        <label>
+          Search
+          <input
+            value={q}
+            onChange={(event) => setQ(event.target.value)}
+            placeholder="Order number, customer, or phone"
+          />
+        </label>
+        <div className="order-filter-group">
+          <span>Store</span>
+          <FilterChips
+            value={store}
+            onChange={(value) => { setStore(value); setPage(1); }}
+            options={[
+              { value: 'all', label: 'All stores' },
+              { value: 'store1920', label: 'Store1920' },
+              { value: 'hamody', label: 'Hamody' },
+            ]}
+          />
+        </div>
+        <label>
+          Status
+          <DropDown
+            ariaLabel="Order status"
+            value={status}
+            onChange={(value) => { setStatus(value); setPage(1); }}
+            options={[
+              { value: 'ALL', label: 'All statuses' },
+              ...((data?.statuses || []).map((value) => ({ value, label: statusLabel(value) }))),
+            ]}
+          />
+        </label>
+        {filtersOn ? (
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={() => {
+              setStore('all');
+              setStatus('ALL');
+              setQ('');
+              setSearch('');
+              setPage(1);
+            }}
+          >
+            Clear filters
+          </button>
+        ) : null}
       </div>
+      {filtersOn ? (
+        <p className="order-filter-note">
+          Showing {store === 'all' ? 'both stores' : store === 'hamody' ? 'Hamody' : 'Store1920'}
+          {status !== 'ALL' ? ` · ${statusLabel(status)}` : ''}
+          {search ? ` · “${search}”` : ''}
+        </p>
+      ) : null}
       {loading ? <div className="loading slim">Updating orders…</div> : null}
       {(data?.errors || []).map((item) => (
         <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>
@@ -101,7 +140,7 @@ export default function OrdersPage() {
                   <td>#{order.orderNumber || '—'}</td>
                   <td>{order.customer}<br /><span className="muted">{order.phone}</span></td>
                   <td>{order.paymentMethod || '—'}<br /><span className={`status ${order.isPaid ? 'ok' : 'warn'}`}>{order.isPaid ? 'Paid' : (order.paymentStatus || 'Unpaid')}</span></td>
-                  <td><span className={`status ${statusClass(order.status)}`}>{order.status}</span></td>
+                  <td><span className={`status ${statusClass(order.status)}`}>{statusLabel(order.status)}</span></td>
                   <td>{money(order.total)}</td>
                   <td>{when(order.createdAt)}</td>
                 </tr>
@@ -124,7 +163,7 @@ export default function OrdersPage() {
                 <h2>Order #{selected.orderNumber}</h2>
                 <p className="muted">{when(selected.createdAt)}</p>
               </div>
-              <span className={`status ${statusClass(selected.status)}`}>{selected.status}</span>
+              <span className={`status ${statusClass(selected.status)}`}>{statusLabel(selected.status)}</span>
             </div>
 
             <div className="order-grid">

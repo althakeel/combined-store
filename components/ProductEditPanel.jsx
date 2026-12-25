@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import APlusEditor from '@/components/APlusEditor';
 import DropDown, { MultiDropDown } from '@/components/DropDown';
 import { money } from '@/lib/format';
@@ -17,6 +17,7 @@ const SECTIONS = [
   ['seo', 'SEO'],
   ['shipping', 'Shipping'],
   ['variants', 'Variants'],
+  ['bundle', 'Bundle'],
 ];
 const COUNTRIES = [
   ['AE', 'UAE'],
@@ -26,6 +27,35 @@ const COUNTRIES = [
   ['OM', 'Oman'],
   ['BH', 'Bahrain'],
 ];
+
+function isMediaFile(file) {
+  const type = String(file?.type || '').toLowerCase();
+  const name = String(file?.name || '').toLowerCase();
+  return type.startsWith('image/') || type.startsWith('video/') || /\.(png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(name);
+}
+
+function namedMediaFile(file, index) {
+  if (file?.name) return file;
+  const type = String(file?.type || 'image/png');
+  const ext = type.includes('jpeg') ? 'jpg' : type.split('/')[1] || 'png';
+  return new File([file], `pasted-image-${index + 1}.${ext}`, { type });
+}
+
+function clipboardMediaFiles(clipboardData) {
+  const files = [];
+  const items = clipboardData?.items ? Array.from(clipboardData.items) : [];
+  for (const item of items) {
+    if (item.kind !== 'file') continue;
+    const file = item.getAsFile();
+    if (file && isMediaFile(file)) files.push(namedMediaFile(file, files.length));
+  }
+  if (!files.length && clipboardData?.files?.length) {
+    Array.from(clipboardData.files).filter(isMediaFile).forEach((file, index) => {
+      files.push(namedMediaFile(file, index));
+    });
+  }
+  return files;
+}
 
 function plainText(value) {
   return String(value || '')
@@ -57,6 +87,48 @@ function keepHtml(next, plain, html) {
   return next === plain ? html : next;
 }
 
+function slugifyValue(value) {
+  return String(value || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function matchCategorySlugs(suggestedNames, categoryOptions) {
+  const suggestions = (Array.isArray(suggestedNames) ? suggestedNames : [])
+    .map((name) => String(name || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (!suggestions.length) return [];
+  const scored = (Array.isArray(categoryOptions) ? categoryOptions : [])
+    .map((category) => {
+      const name = String(category?.name || '').trim().toLowerCase();
+      const slug = String(category?.slug || '').trim();
+      if (!name || !slug) return null;
+      let score = 0;
+      suggestions.forEach((suggestion) => {
+        if (suggestion === name) score += 100;
+        else if (name.includes(suggestion) || suggestion.includes(name)) score += 70;
+        else {
+          const overlap = suggestion.split(/\s+/).filter(Boolean).filter((token) => name.split(/\s+/).includes(token)).length;
+          score += overlap * 20;
+        }
+      });
+      return score > 0 ? { slug, score } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.score - a.score);
+  return Array.from(new Set(scored.map((item) => item.slug))).slice(0, 3);
+}
+
+function joinUnique(current, incoming) {
+  const existing = String(current || '').split(',').map((item) => item.trim()).filter(Boolean);
+  const next = Array.isArray(incoming) ? incoming.map((item) => String(item || '').trim()).filter(Boolean) : [];
+  return Array.from(new Set([...existing, ...next])).join(', ');
+}
+
 function arabicPrice(amount) {
   const numeric = Number(amount);
   if (!Number.isFinite(numeric) || numeric <= 0) return '';
@@ -65,6 +137,15 @@ function arabicPrice(amount) {
 
 function hasArabic(product) {
   return Boolean(String(product?.nameAr || product?.shortDescriptionAr || product?.descriptionAr || '').trim());
+}
+
+function emptyProductForm() {
+  const form = formFromProduct(null);
+  form.published = true;
+  form.inStock = true;
+  form.stockQuantity = '0';
+  form.soldCount = '0';
+  return form;
 }
 
 function formFromProduct(product) {
@@ -163,6 +244,12 @@ function formFromProduct(product) {
     imageUrls: Array.isArray(product?.imageUrls) ? product.imageUrls : [],
     variants: Array.isArray(product?.variants) ? product.variants : [],
     bulkPricing: Array.isArray(product?.bulkPricing) ? product.bulkPricing : [],
+    enableFBT: Boolean(product?.enableFBT),
+    fbtProducts: Array.isArray(product?.fbtProducts) ? product.fbtProducts : [],
+    fbtPricingMode: product?.fbtPricingMode || 'none',
+    fbtBundlePrice: product?.fbtBundlePrice === '' || product?.fbtBundlePrice == null ? '' : String(product.fbtBundlePrice),
+    fbtBundleDiscount: product?.fbtBundleDiscount === '' || product?.fbtBundleDiscount == null ? '' : String(product.fbtBundleDiscount),
+    fbtSyncMainPrice: Boolean(product?.fbtSyncMainPrice),
     showArabic: hasArabic(product),
   };
 }
@@ -241,21 +328,46 @@ function payloadFromForm(form) {
     seoKeywords: form.seoKeywords.split(',').map((tag) => tag.trim()).filter(Boolean),
     images: form.images,
     variants: form.variants,
-    bulkPricing: form.bulkPricing,
+    bulkPricing: form.variants.some((variant) => variant?.options?.bundleQty != null && variant.options.bundleQty !== '')
+      ? form.variants
+        .filter((variant) => variant?.options?.bundleQty != null && variant.options.bundleQty !== '')
+        .map((variant) => ({
+          qty: variant.options.bundleQty,
+          price: variant.price,
+          AED: variant.AED,
+          label: variant.options?.bundleTitle || variant.title || '',
+          tag: variant.options?.tag || '',
+        }))
+      : form.bulkPricing,
+    enableFBT: form.enableFBT,
+    fbtProducts: form.fbtProducts,
+    fbtPricingMode: form.fbtPricingMode,
+    fbtBundlePrice: form.fbtBundlePrice,
+    fbtBundleDiscount: form.fbtBundleDiscount,
+    fbtSyncMainPrice: form.fbtSyncMainPrice,
   };
 }
 
-export default function ProductEditPanel({ listings, onClose, onSaved }) {
+export default function ProductEditPanel({ listings, create = false, onClose, onSaved }) {
   const listingKey = (listings || []).map((item) => `${item.storeId}:${item.productId}`).join('|');
   const [details, setDetails] = useState({});
   const [source, setSource] = useState('store1920');
   const [target, setTarget] = useState('both');
-  const [form, setForm] = useState(() => formFromProduct(null));
+  const [form, setForm] = useState(() => (create ? emptyProductForm() : formFromProduct(null)));
   const [section, setSection] = useState('basics');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef(null);
   const [translating, setTranslating] = useState('');
   const [error, setError] = useState('');
+  const [fbtQuery, setFbtQuery] = useState('');
+  const [fbtResults, setFbtResults] = useState([]);
+  const [fbtSearching, setFbtSearching] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiNote, setAiNote] = useState('');
+  const [aiStatus, setAiStatus] = useState('');
 
   useEffect(() => {
     let ignore = false;
@@ -263,6 +375,27 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
     async function load() {
       setLoading(true);
       setError('');
+      if (create) {
+        const response = await fetch('/api/product?options=1');
+        if (response.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+        const payload = await response.json().catch(() => ({}));
+        if (ignore) return;
+        if (!response.ok) {
+          setError(payload.error || 'Could not load categories');
+          setLoading(false);
+          return;
+        }
+        setDetails(payload);
+        setSource('store1920');
+        setTarget('both');
+        setForm(emptyProductForm());
+        setSection('basics');
+        setLoading(false);
+        return;
+      }
       const next = {};
       for (const listing of available) {
         const response = await fetch(`/api/product?store=${listing.storeId}&id=${listing.productId}`);
@@ -288,10 +421,63 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
     }
     load();
     return () => { ignore = true; };
-  }, [listingKey]);
+  }, [listingKey, create]);
 
   function setField(patch) {
     setForm((current) => ({ ...current, ...patch }));
+  }
+
+  useEffect(() => {
+    if (section !== 'bundle' || !form.enableFBT) return undefined;
+    if (fbtQuery.trim().length < 2) {
+      setFbtResults([]);
+      setFbtSearching(false);
+      return undefined;
+    }
+    const timer = setTimeout(async () => {
+      setFbtSearching(true);
+      const exclude = details[source]?.id || '';
+      const response = await fetch(`/api/product/search?store=${source}&q=${encodeURIComponent(fbtQuery)}&exclude=${exclude}`);
+      const payload = await response.json().catch(() => ({}));
+      setFbtSearching(false);
+      if (response.ok) setFbtResults(payload.products || []);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [section, form.enableFBT, fbtQuery, source, details]);
+
+  function bundleVariantIndexes() {
+    return form.variants
+      .map((variant, index) => ({ variant, index }))
+      .filter(({ variant }) => variant?.options?.bundleQty != null && variant.options.bundleQty !== '');
+  }
+
+  function bulkOnlyPacks() {
+    const indexes = bundleVariantIndexes();
+    return indexes.length > 0 && indexes.every(({ variant }) => {
+      const options = variant?.options || {};
+      return !String(options.color || '').trim() && !String(options.size || '').trim();
+    });
+  }
+
+  function addBundlePack() {
+    const nextQty = (bulkOnlyPacks() ? bundleVariantIndexes().length : form.bulkPricing.length) + 1;
+    const label = nextQty === 1 ? 'Buy 1' : `Bundle of ${nextQty}`;
+    if (bulkOnlyPacks()) {
+      setField({
+        variants: [...form.variants, {
+          sku: `${String(form.sku || 'SKU').trim()}-B${nextQty}`,
+          title: label,
+          price: form.price || '',
+          AED: form.compareAt || '',
+          stock: form.stockQuantity || 0,
+          options: { bundleQty: nextQty, bundleTitle: label, tag: '' },
+        }],
+      });
+      return;
+    }
+    setField({
+      bulkPricing: [...form.bulkPricing, { qty: nextQty, price: form.price || '', AED: form.compareAt || '', label, tag: '' }],
+    });
   }
 
   function loadFrom(storeId) {
@@ -326,6 +512,90 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
     setField({ [arabicKey]: payload.arabic, showArabic: true });
   }
 
+  async function runAutofill() {
+    const imageUrl = (form.imageUrls || []).find((url) => String(url || '').trim())
+      || (form.images || []).find((url) => /^https?:\/\//i.test(String(url || '')));
+    if (!imageUrl) {
+      setError('Upload at least one product image before AI auto-fill.');
+      setSection('media');
+      return;
+    }
+    setAiLoading(true);
+    setAiStatus('AI is reading the product image…');
+    setError('');
+    const response = await fetch('/api/product/ai-autofill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageUrl,
+        additionalContext: aiNote,
+        includeArabic: true,
+        categoryNames: categoryOptions.map((item) => item.name).filter(Boolean),
+      }),
+    });
+    if (response.status === 401) {
+      window.location.href = '/login';
+      return;
+    }
+    const payload = await response.json().catch(() => ({}));
+    setAiLoading(false);
+    if (!response.ok) {
+      setAiStatus('');
+      setError(payload.error || 'AI auto-fill failed');
+      return;
+    }
+    const descriptionHtml = payload.description || form.descriptionHtml;
+    const descriptionArHtml = payload.descriptionAr || form.descriptionArHtml;
+    const matched = matchCategorySlugs(payload.suggestedCategories, categoryOptions);
+    setForm((prev) => ({
+      ...prev,
+      name: payload.name || prev.name,
+      nameAr: payload.nameAr || prev.nameAr,
+      brand: payload.brand || prev.brand,
+      brandAr: payload.brandAr || prev.brandAr,
+      slug: prev.slug || slugifyValue(payload.name),
+      shortDescription: payload.shortDescription || prev.shortDescription,
+      shortDescriptionPlain: payload.shortDescription || prev.shortDescriptionPlain,
+      shortDescriptionHtml: payload.shortDescription || prev.shortDescriptionHtml,
+      shortDescriptionAr: payload.shortDescriptionAr || prev.shortDescriptionAr,
+      shortDescriptionArPlain: payload.shortDescriptionAr || prev.shortDescriptionArPlain,
+      shortDescriptionArHtml: payload.shortDescriptionAr || prev.shortDescriptionArHtml,
+      shortDescription2: payload.shortDescription2 || prev.shortDescription2,
+      shortDescription2Plain: payload.shortDescription2 || prev.shortDescription2Plain,
+      shortDescription2Html: payload.shortDescription2 || prev.shortDescription2Html,
+      shortDescription2Ar: payload.shortDescription2Ar || prev.shortDescription2Ar,
+      shortDescription2ArPlain: payload.shortDescription2Ar || prev.shortDescription2ArPlain,
+      shortDescription2ArHtml: payload.shortDescription2Ar || prev.shortDescription2ArHtml,
+      description: plainText(descriptionHtml) || prev.description,
+      descriptionPlain: plainText(descriptionHtml) || prev.descriptionPlain,
+      descriptionHtml,
+      descriptionAr: plainText(descriptionArHtml) || prev.descriptionAr,
+      descriptionArPlain: plainText(descriptionArHtml) || prev.descriptionArPlain,
+      descriptionArHtml,
+      specTableEnabled: payload.specTableEnabled || prev.specTableEnabled,
+      specTableTitle: payload.specTableTitle || prev.specTableTitle,
+      specTableTitleAr: payload.specTableTitleAr || prev.specTableTitleAr,
+      specTableRowsText: payload.specTableRows?.length ? rowsToText(payload.specTableRows) : prev.specTableRowsText,
+      specTableRowsArText: payload.specTableRowsAr?.length ? rowsToText(payload.specTableRowsAr) : prev.specTableRowsArText,
+      tags: joinUnique(prev.tags, payload.tags),
+      badges: joinUnique(prev.badges, payload.badges),
+      seoTitle: payload.seoTitle || prev.seoTitle,
+      seoH1: payload.name || prev.seoH1,
+      seoH1Ar: payload.nameAr || prev.seoH1Ar,
+      seoDescription: payload.seoDescription || prev.seoDescription,
+      seoKeywords: joinUnique(prev.seoKeywords, payload.seoKeywords),
+      deliveredBy: payload.deliveredBy || prev.deliveredBy,
+      soldBy: payload.soldBy || prev.soldBy,
+      paymentInfo: payload.paymentInfo || prev.paymentInfo,
+      priceAr: prev.priceAr || arabicPrice(prev.price),
+      AEDAr: prev.AEDAr || arabicPrice(prev.compareAt),
+      categorySlugs: matched.length ? matched : prev.categorySlugs,
+      showArabic: true,
+    }));
+    setSection('basics');
+    setAiStatus(`Auto-filled with ${payload.provider === 'openai' ? 'OpenAI' : 'Gemini AI'}. Review the details, then save. SKU, price, and stock were left unchanged.`);
+  }
+
   function TranslateButton({ englishKey, arabicKey, kind }) {
     return (
       <button
@@ -339,19 +609,124 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
     );
   }
 
-  const categoryOptions = details[source]?.categoryOptions || [];
-  const supplierOptions = details[source]?.supplierOptions || [];
+  function chooseTarget(next) {
+    setTarget(next);
+    if (!create) return;
+    if (form.images.length) return;
+    setSource(next === 'hamody' ? 'hamody' : 'store1920');
+  }
+
+  async function addImages(fileList) {
+    const files = Array.from(fileList || []).filter(isMediaFile).map(namedMediaFile);
+    if (!files.length) {
+      setError('Choose image or video files.');
+      return;
+    }
+    setUploading(true);
+    setError('');
+    try {
+      const images = [...form.images];
+      const imageUrls = [...form.imageUrls];
+      for (const file of files) {
+        const body = new FormData();
+        body.append('storeId', source);
+        body.append('file', file);
+        const response = await fetch('/api/upload', { method: 'POST', body });
+        if (response.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.url) throw new Error(payload.error || 'Could not upload image');
+        images.push(payload.url);
+        imageUrls.push(payload.displayUrl || payload.url);
+      }
+      setField({ images, imageUrls });
+    } catch (uploadError) {
+      setError(uploadError?.message || 'Could not upload image');
+    } finally {
+      setUploading(false);
+      setDragOver(false);
+    }
+  }
+
+  useEffect(() => {
+    if (section !== 'media') return undefined;
+    function onPaste(event) {
+      const files = clipboardMediaFiles(event.clipboardData);
+      if (!files.length) return;
+      const target = event.target;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (typing && event.clipboardData?.types?.includes('text/plain')) return;
+      event.preventDefault();
+      addImages(files);
+    }
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [section, form.images, form.imageUrls, source, loading, saving, uploading]);
+
+  const optionStore = create && target !== 'both' ? target : source;
+  const storeCategoryOptions = details[optionStore]?.categoryOptions || [];
+  const hamodySlugs = new Set((details.hamody?.categoryOptions || []).map((item) => item.slug).filter(Boolean));
+  const categoryOptions = create && target === 'both'
+    ? (details.store1920?.categoryOptions || []).filter((item) => item.slug && hamodySlugs.has(item.slug))
+    : storeCategoryOptions;
+  const supplierOptions = create && target === 'both'
+    ? [...new Set([...(details.store1920?.supplierOptions || []), ...(details.hamody?.supplierOptions || [])])].sort((a, b) => a.localeCompare(b))
+    : (details[optionStore]?.supplierOptions || []);
 
   async function save(event) {
     event.preventDefault();
+    if (!form.name.trim()) {
+      setError('Product name is required.');
+      return;
+    }
+    if (create) {
+      if (!form.sku.trim()) {
+        setError('SKU is required.');
+        return;
+      }
+      if (!form.categorySlugs.length) {
+        setError('Choose at least one category.');
+        return;
+      }
+      if (!(Number(form.price) > 0)) {
+        setError('Enter a sale price.');
+        setSection('pricing');
+        return;
+      }
+      if (!form.images.length) {
+        setError('Add at least one product image.');
+        setSection('media');
+        return;
+      }
+      const stores = target === 'both' ? ['store1920', 'hamody'] : [target];
+      setSaving(true);
+      setError('');
+      const response = await fetch('/api/product/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stores,
+          sourceStoreId: source,
+          applyStoreSpecific: true,
+          ...payloadFromForm(form),
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      setSaving(false);
+      if (!response.ok) {
+        setError(payload.error || 'Could not add product');
+        return;
+      }
+      const names = stores.map((storeId) => STORE_NAMES[storeId]).join(' and ');
+      onSaved?.(`Added ${payload.product?.name || 'product'} to ${names}.`, payload);
+      return;
+    }
     const available = (listings || []).filter((item) => item?.storeId && item?.productId && details[item.storeId]);
     const targets = target === 'both' ? available : available.filter((item) => item.storeId === target);
     if (!targets.length) {
       setError('Choose a store to save.');
-      return;
-    }
-    if (!form.name.trim()) {
-      setError('Product name is required.');
       return;
     }
     setSaving(true);
@@ -387,38 +762,92 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
           {image ? <img src={image} alt="" /> : <div className="edit-photo empty" />}
           <div>
             <p className="send-kicker">Product details</p>
-            <h2 id="edit-product-title">Edit product</h2>
-            <p className="muted">{form.sku || 'No SKU'} · Store1920 and Hamody fields, including Arabic.</p>
+            <h2 id="edit-product-title">{create ? 'Add product' : 'Edit product'}</h2>
+            <p className="muted">{create ? 'Choose both stores, Store1920 only, or Hamody only.' : `${form.sku || 'No SKU'} · Store1920 and Hamody fields, including Arabic.`}</p>
           </div>
           <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>Close</button>
         </div>
-        {loading ? <p className="muted">Loading product details…</p> : null}
+        {loading ? <p className="muted">{create ? 'Loading categories…' : 'Loading product details…'}</p> : null}
         {error ? <p className="error">{error}</p> : null}
 
         <div className="edit-stores">
-          {['store1920', 'hamody'].map((storeId) => (
-            details[storeId] ? (
-              <button key={storeId} type="button" className={`edit-store ${source === storeId ? 'active' : ''}`} onClick={() => loadFrom(storeId)}>
-                <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
+          {['store1920', 'hamody'].map((storeId) => {
+            const selected = create
+              ? target === 'both' || target === storeId
+              : Boolean(details[storeId]?.id) && (target === 'both' || target === storeId);
+            return create ? (
+              <button
+                key={storeId}
+                type="button"
+                className={`edit-store ${selected ? 'active' : 'idle'}`}
+                aria-pressed={selected}
+                onClick={() => chooseTarget(storeId)}
+              >
+                <span className="edit-store-top">
+                  <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
+                  <em>{selected ? 'Selected' : 'Not selected'}</em>
+                </span>
+                <small>{selected ? 'This product will be added here' : 'Click to add only here'}</small>
+              </button>
+            ) : details[storeId]?.id ? (
+              <button
+                key={storeId}
+                type="button"
+                className={`edit-store ${selected ? 'active' : 'idle'} ${source === storeId ? 'loaded' : ''}`}
+                aria-pressed={selected}
+                onClick={() => {
+                  loadFrom(storeId);
+                  if (target !== 'both') chooseTarget(storeId);
+                }}
+              >
+                <span className="edit-store-top">
+                  <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
+                  <em>{selected ? (source === storeId ? 'Selected · showing' : 'Selected') : 'Not selected'}</em>
+                </span>
                 <b>{money(details[storeId].price)}</b>
                 <small>Stock {details[storeId].stockQuantity} · Cost {money(details[storeId].costPrice)}</small>
                 <small>{hasArabic(details[storeId]) ? 'Arabic details saved' : 'No Arabic name yet'}</small>
               </button>
             ) : (
               <div key={storeId} className="edit-store missing">
-                <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
+                <span className="edit-store-top">
+                  <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
+                  <em>Not listed</em>
+                </span>
                 <small>Not listed</small>
               </div>
-            )
-          ))}
+            );
+          })}
         </div>
-        {pricesDiffer ? <p className="send-note">The two stores currently have different prices. Saving both stores writes the price below to each one.</p> : null}
-        {arabicDiffer ? <p className="send-note">The two stores currently have different Arabic names. Click a store card to load that store, or save both to write the Arabic fields below to each one.</p> : null}
+        <p className="edit-choice">
+          {target === 'both'
+            ? (create ? 'Selected: both stores.' : 'Selected: save both stores.')
+            : `Selected: ${STORE_NAMES[target]} only.`}
+        </p>
+        {create && target === 'both' ? <p className="send-note">Both stores get the same SKU, price, stock, Arabic, and details. Categories shown are the ones that exist on both stores.</p> : null}
+        {!create && pricesDiffer ? <p className="send-note">The two stores currently have different prices. Saving both stores writes the price below to each one.</p> : null}
+        {!create && arabicDiffer ? <p className="send-note">The two stores currently have different Arabic names. Click a store card to load that store, or save both to write the Arabic fields below to each one.</p> : null}
 
         <div className="tabs filter-chips">
-          {details.store1920 && details.hamody ? <button type="button" className={target === 'both' ? 'active' : ''} onClick={() => setTarget('both')}>Both stores</button> : null}
-          {details.store1920 ? <button type="button" className={target === 'store1920' ? 'active' : ''} onClick={() => setTarget('store1920')}>Store1920 only</button> : null}
-          {details.hamody ? <button type="button" className={target === 'hamody' ? 'active' : ''} onClick={() => setTarget('hamody')}>Hamody only</button> : null}
+          {(create || (details.store1920?.id && details.hamody?.id)) ? <button type="button" className={target === 'both' ? 'active' : ''} onClick={() => chooseTarget('both')}>Both stores</button> : null}
+          {(create || details.store1920?.id) ? <button type="button" className={target === 'store1920' ? 'active' : ''} onClick={() => chooseTarget('store1920')}>Store1920 only</button> : null}
+          {(create || details.hamody?.id) ? <button type="button" className={target === 'hamody' ? 'active' : ''} onClick={() => chooseTarget('hamody')}>Hamody only</button> : null}
+        </div>
+
+        <div className="ai-autofill">
+          <b>AI Auto Fill</b>
+          <p>Upload a product image, then fill English and Arabic details from that photo. SKU, price, and stock stay the same. Review before you save.</p>
+          <textarea
+            rows="2"
+            value={aiNote}
+            disabled={aiLoading}
+            onChange={(event) => setAiNote(event.target.value)}
+            placeholder="Optional: material, warranty, package contents..."
+          />
+          {aiStatus ? <p>{aiStatus}</p> : null}
+          <button className="btn" type="button" disabled={loading || saving || uploading || aiLoading} onClick={runAutofill}>
+            {aiLoading ? 'Auto filling…' : 'Auto Fill With AI'}
+          </button>
         </div>
 
         <div className="tabs filter-chips edit-jumps">
@@ -539,9 +968,47 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
               ))}
             </div>
             {!form.images.length ? <p className="muted">No product images.</p> : null}
+            <div
+              className={`image-drop ${dragOver ? 'over' : ''}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => { if (!loading && !saving && !uploading) fileInputRef.current?.click(); }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  if (!loading && !saving && !uploading) fileInputRef.current?.click();
+                }
+              }}
+              onDragEnter={(event) => { event.preventDefault(); setDragOver(true); }}
+              onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragOver(false);
+                if (!loading && !saving && !uploading) addImages(event.dataTransfer.files);
+              }}
+            >
+              <strong>{uploading ? 'Uploading images…' : 'Upload product images'}</strong>
+              <span>Click to open the file manager and choose multiple images, or drop files here, or paste with Ctrl+V.</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                disabled={loading || saving || uploading}
+                onClick={(event) => event.stopPropagation()}
+                onChange={(event) => {
+                  addImages(event.target.files);
+                  event.target.value = '';
+                }}
+              />
+            </div>
             <label className="check"><input type="checkbox" checked={form.cardVideoPreviewEnabled} onChange={(event) => setField({ cardVideoPreviewEnabled: event.target.checked })} /> Delay video on product cards</label>
             <label>Delay after video loads (seconds)<input type="number" value={form.cardVideoPreviewDelaySec} onChange={(event) => setField({ cardVideoPreviewDelaySec: event.target.value })} /></label>
-            {target === 'both' ? <p className="send-note">Images and slug stay with the store you loaded. Saving both stores updates names, Arabic, prices, stock, descriptions, and SEO on both.</p> : null}
+            {create && target === 'both' ? <p className="send-note">Images upload to Store1920, then the same pictures are added to Hamody.</p> : null}
+            {!create && target === 'both' ? <p className="send-note">Images and slug stay with the store you loaded. Saving both stores updates names, Arabic, prices, stock, descriptions, and SEO on both.</p> : null}
           </div>
         ) : null}
 
@@ -638,7 +1105,7 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
         ) : null}
 
         {section === 'aplus' ? (
-          <APlusEditor storeId={source} form={form} setField={setField} bothStores={target === 'both'} />
+          <APlusEditor storeId={source} form={form} setField={setField} bothStores={!create && target === 'both'} />
         ) : null}
 
         {section === 'seo' ? (
@@ -711,34 +1178,182 @@ export default function ProductEditPanel({ listings, onClose, onSaved }) {
                 <small>{Object.entries(variant.options || {}).map(([key, value]) => `${key}: ${value}`).join(' · ') || variant.title || 'Variant'}</small>
               </div>
             )) : <p className="muted">This product has no variants.</p>}
-            {form.bulkPricing.length ? form.bulkPricing.map((pack, index) => (
-              <div key={`${pack.qty}-${index}`} className="edit-variant">
-                <label>Pack label<input value={pack.label} onChange={(event) => {
-                  const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, label: event.target.value } : item);
-                  setField({ bulkPricing });
+          </div>
+        ) : null}
+
+        {section === 'bundle' ? (
+          <div className="edit-section">
+            <p className="send-note">Bundle packs and frequently bought together options for this product.</p>
+            <strong>Bundle packs</strong>
+            <p className="muted">Buy 1, Bundle of 2, and other pack sizes customers can choose on the product page.</p>
+            {bulkOnlyPacks() ? bundleVariantIndexes().map(({ variant, index }) => (
+              <div key={`${variant.sku}-${index}`} className="edit-variant">
+                <label>Pack label<input value={variant.options?.bundleTitle || variant.title || ''} onChange={(event) => {
+                  const variants = form.variants.map((item, itemIndex) => itemIndex === index ? {
+                    ...item,
+                    title: event.target.value,
+                    options: { ...(item.options || {}), bundleTitle: event.target.value },
+                  } : item);
+                  setField({ variants });
                 }} /></label>
                 <div className="mini-grid">
-                  <label>Qty<input type="number" value={pack.qty} onChange={(event) => {
-                    const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, qty: event.target.value } : item);
-                    setField({ bulkPricing });
+                  <label>Qty<input type="number" value={variant.options?.bundleQty ?? ''} onChange={(event) => {
+                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? {
+                      ...item,
+                      options: { ...(item.options || {}), bundleQty: event.target.value },
+                    } : item);
+                    setField({ variants });
                   }} /></label>
-                  <label>Sale price<input type="number" step="0.01" value={pack.price} onChange={(event) => {
-                    const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item);
-                    setField({ bulkPricing });
+                  <label>Sale price<input type="number" step="0.01" value={variant.price} onChange={(event) => {
+                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item);
+                    setField({ variants });
+                  }} /></label>
+                  <label>Regular price<input type="number" step="0.01" value={variant.AED} onChange={(event) => {
+                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, AED: event.target.value } : item);
+                    setField({ variants });
+                  }} /></label>
+                  <label>Tag<input value={variant.options?.tag || ''} onChange={(event) => {
+                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? {
+                      ...item,
+                      options: { ...(item.options || {}), tag: event.target.value },
+                    } : item);
+                    setField({ variants });
                   }} /></label>
                 </div>
-                <label>Regular price<input type="number" step="0.01" value={pack.AED} onChange={(event) => {
-                  const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, AED: event.target.value } : item);
-                  setField({ bulkPricing });
-                }} /></label>
+                <button className="btn ghost tiny" type="button" onClick={() => setField({ variants: form.variants.filter((_, itemIndex) => itemIndex !== index) })}>Remove pack</button>
               </div>
-            )) : null}
+            )) : (
+              <>
+                {form.bulkPricing.length ? form.bulkPricing.map((pack, index) => (
+                  <div key={`${pack.qty}-${index}`} className="edit-variant">
+                    <label>Pack label<input value={pack.label} onChange={(event) => {
+                      const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, label: event.target.value } : item);
+                      setField({ bulkPricing });
+                    }} /></label>
+                    <div className="mini-grid">
+                      <label>Qty<input type="number" value={pack.qty} onChange={(event) => {
+                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, qty: event.target.value } : item);
+                        setField({ bulkPricing });
+                      }} /></label>
+                      <label>Sale price<input type="number" step="0.01" value={pack.price} onChange={(event) => {
+                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item);
+                        setField({ bulkPricing });
+                      }} /></label>
+                      <label>Regular price<input type="number" step="0.01" value={pack.AED} onChange={(event) => {
+                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, AED: event.target.value } : item);
+                        setField({ bulkPricing });
+                      }} /></label>
+                      <label>Tag<input value={pack.tag || ''} onChange={(event) => {
+                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, tag: event.target.value } : item);
+                        setField({ bulkPricing });
+                      }} /></label>
+                    </div>
+                    <button className="btn ghost tiny" type="button" onClick={() => setField({ bulkPricing: form.bulkPricing.filter((_, itemIndex) => itemIndex !== index) })}>Remove pack</button>
+                  </div>
+                )) : <p className="muted">No bundle packs yet.</p>}
+              </>
+            )}
+            <button className="btn ghost tiny" type="button" onClick={addBundlePack}>Add pack</button>
+
+            <label className="check">
+              <input type="checkbox" checked={form.enableFBT} onChange={(event) => setField({ enableFBT: event.target.checked })} />
+              Enable frequently bought together
+            </label>
+            {form.enableFBT ? (
+              <>
+                <div className="tabs filter-chips">
+                  {[
+                    ['none', 'No discount'],
+                    ['percent', 'Percentage'],
+                    ['fixed', 'Fixed price'],
+                  ].map(([id, label]) => (
+                    <button key={id} type="button" className={form.fbtPricingMode === id ? 'active' : ''} onClick={() => setField({
+                      fbtPricingMode: id,
+                      fbtBundlePrice: id === 'fixed' ? form.fbtBundlePrice : '',
+                      fbtBundleDiscount: id === 'percent' ? form.fbtBundleDiscount : '',
+                    })}>{label}</button>
+                  ))}
+                </div>
+                {form.fbtPricingMode === 'percent' ? (
+                  <label>Discount %<input type="number" min="0" max="100" step="0.1" value={form.fbtBundleDiscount} onChange={(event) => setField({ fbtBundleDiscount: event.target.value })} /></label>
+                ) : null}
+                {form.fbtPricingMode === 'fixed' ? (
+                  <label>Together price<input type="number" min="0" step="0.01" value={form.fbtBundlePrice} onChange={(event) => setField({ fbtBundlePrice: event.target.value })} /></label>
+                ) : null}
+                <label className="check">
+                  <input type="checkbox" checked={form.fbtSyncMainPrice} onChange={(event) => setField({ fbtSyncMainPrice: event.target.checked })} />
+                  Also update the main price
+                </label>
+                <p className="muted">Selected products {form.fbtProducts.length} / 10. Search uses {STORE_NAMES[source]}. Saving both stores matches the same SKU on the other store.</p>
+                {form.fbtProducts.map((item) => (
+                  <div key={item.id || item.sku} className="bundle-pick">
+                    {item.image ? <img src={item.image} alt="" /> : <div className="product-photo empty" />}
+                    <div>
+                      <b>{item.name}</b>
+                      <small>{item.sku || 'No SKU'} · {money(item.price)}</small>
+                    </div>
+                    <label className="btn ghost tiny aplus-file">
+                      {item.addonIcon ? 'Change icon' : 'Add icon'}
+                      <input type="file" accept="image/*" hidden onChange={async (event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        if (!file) return;
+                        const body = new FormData();
+                        body.append('storeId', source);
+                        body.append('file', file);
+                        const response = await fetch('/api/upload', { method: 'POST', body });
+                        const payload = await response.json().catch(() => ({}));
+                        if (!response.ok || !payload.url) {
+                          setError(payload.error || 'Could not upload icon');
+                          return;
+                        }
+                        setField({
+                          fbtProducts: form.fbtProducts.map((row) => (row.id === item.id && row.sku === item.sku ? { ...row, addonIcon: payload.displayUrl || payload.url } : row)),
+                        });
+                      }} />
+                    </label>
+                    {item.addonIcon ? (
+                      <button className="btn ghost tiny" type="button" onClick={() => setField({
+                        fbtProducts: form.fbtProducts.map((row) => (row.id === item.id && row.sku === item.sku ? { ...row, addonIcon: '' } : row)),
+                      })}>Clear icon</button>
+                    ) : null}
+                    <button className="btn ghost tiny" type="button" onClick={() => setField({ fbtProducts: form.fbtProducts.filter((row) => !(row.id === item.id && row.sku === item.sku)) })}>Remove</button>
+                  </div>
+                ))}
+                <label>Search bundle products
+                  <input value={fbtQuery} onChange={(event) => setFbtQuery(event.target.value)} placeholder="Search name, SKU, or brand" />
+                </label>
+                <p className="muted">
+                  {fbtQuery.trim().length < 2
+                    ? 'Type at least 2 characters. You can add up to 10 products.'
+                    : fbtSearching
+                      ? 'Searching products…'
+                      : fbtResults.filter((item) => !form.fbtProducts.some((row) => row.sku && row.sku === item.sku)).length
+                        ? `Showing ${fbtResults.filter((item) => !form.fbtProducts.some((row) => row.sku && row.sku === item.sku)).length} matches.`
+                        : 'No matching products found.'}
+                </p>
+                {fbtResults.filter((item) => !form.fbtProducts.some((row) => row.sku && row.sku === item.sku)).map((item) => (
+                  <div key={item.id} className="bundle-pick">
+                    {item.image ? <img src={item.image} alt="" /> : <div className="product-photo empty" />}
+                    <div>
+                      <b>{item.name}</b>
+                      <small>{item.sku || 'No SKU'} · {money(item.price)}</small>
+                    </div>
+                    <button className="btn tiny" type="button" disabled={form.fbtProducts.length >= 10} onClick={() => setField({ fbtProducts: [...form.fbtProducts, { ...item, addonIcon: '' }] })}>Add</button>
+                  </div>
+                ))}
+              </>
+            ) : null}
           </div>
         ) : null}
 
         <div className="row-actions edit-popup-actions">
-          <button className="btn" type="submit" disabled={saving || loading}>
-            {saving ? 'Saving…' : target === 'both' ? 'Update both stores' : `Update ${STORE_NAMES[target] || 'store'}`}
+          <button className="btn" type="submit" disabled={saving || loading || uploading}>
+            {saving
+              ? (create ? 'Adding…' : 'Saving…')
+              : create
+                ? (target === 'both' ? 'Add to both stores' : `Add to ${STORE_NAMES[target] || 'store'}`)
+                : (target === 'both' ? 'Update both stores' : `Update ${STORE_NAMES[target] || 'store'}`)}
           </button>
           <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>Cancel</button>
         </div>

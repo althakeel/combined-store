@@ -4,6 +4,10 @@ import { useEffect, useMemo, useState } from 'react';
 import Shell from '@/components/Shell';
 import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
+import DeleteProductModal from '@/components/DeleteProductModal';
+import BulkActionModal from '@/components/BulkActionModal';
+import MatchPriceModal from '@/components/MatchPriceModal';
+import AutofillModal from '@/components/AutofillModal';
 import DropDown from '@/components/DropDown';
 import { money } from '@/lib/format';
 import { DEFAULT_COPY_OPTIONS, otherStoreId } from '@/lib/copyOptions';
@@ -22,7 +26,20 @@ function otherStoreOf(storeId) {
 }
 
 function productKey(product) {
-  return `${product.storeId}-${product.id}`;
+  return `${product.storeId}-${product.id || product.productId}`;
+}
+
+function snapshotProduct(product) {
+  return {
+    storeId: product.storeId,
+    productId: product.id || product.productId,
+    id: product.id || product.productId,
+    sku: product.sku || '',
+    name: product.name || '',
+    price: product.price,
+    otherStore: product.otherStore || null,
+    storeName: product.storeName,
+  };
 }
 
 function priceLabel(side) {
@@ -84,6 +101,9 @@ export default function ProductsPage() {
   const [stock, setStock] = useState('all');
   const [published, setPublished] = useState('all');
   const [priceCompare, setPriceCompare] = useState('all');
+  const [belowKind, setBelowKind] = useState('stock');
+  const [belowAmount, setBelowAmount] = useState('');
+  const [belowSearch, setBelowSearch] = useState('');
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -107,6 +127,12 @@ export default function ProductsPage() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [editListings, setEditListings] = useState(null);
+  const [addingProduct, setAddingProduct] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [bulkAction, setBulkAction] = useState(null);
+  const [matchPrice, setMatchPrice] = useState(null);
+  const [autofill, setAutofill] = useState(null);
+  const [selectingAll, setSelectingAll] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -117,14 +143,44 @@ export default function ProductsPage() {
   }, [q]);
 
   useEffect(() => {
-    let ignore = false;
-    setLoading(true);
-    const params = new URLSearchParams({
+    const timer = setTimeout(() => {
+      setBelowSearch(belowAmount);
+      setPage(1);
+      setSelected({});
+      setBulkPreview(null);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [belowAmount]);
+
+  function listParams(extra = {}) {
+    return new URLSearchParams({
       store,
       q: search,
       stock,
       published,
       priceCompare,
+      belowKind,
+      belowAmount: belowSearch,
+      ...extra,
+    });
+  }
+
+  function currentFilters() {
+    return {
+      store,
+      q: search,
+      stock,
+      published,
+      priceCompare,
+      belowKind,
+      belowAmount: belowSearch,
+    };
+  }
+
+  useEffect(() => {
+    let ignore = false;
+    setLoading(true);
+    const params = listParams({
       page: String(page),
       limit: '20',
     });
@@ -143,7 +199,7 @@ export default function ProductsPage() {
         if (!ignore) setLoading(false);
       });
     return () => { ignore = true; };
-  }, [store, search, stock, published, priceCompare, page, reloadKey]);
+  }, [store, search, stock, published, priceCompare, belowKind, belowSearch, page, reloadKey]);
 
   useEffect(() => {
     function refresh() {
@@ -159,8 +215,8 @@ export default function ProductsPage() {
 
   const products = data?.products || [];
   const selectedProducts = useMemo(
-    () => products.filter((product) => selected[productKey(product)]),
-    [products, selected],
+    () => Object.values(selected).filter(Boolean),
+    [selected],
   );
   const pageSelected = products.length > 0 && products.every((product) => selected[productKey(product)]);
 
@@ -170,24 +226,72 @@ export default function ProductsPage() {
       setPage(1);
       setSelected({});
       setBulkPreview(null);
+      setNotice('');
     };
   }
 
   function toggleProduct(product) {
     const key = productKey(product);
-    setSelected((current) => ({ ...current, [key]: !current[key] }));
+    setSelected((current) => {
+      const next = { ...current };
+      if (next[key]) delete next[key];
+      else next[key] = snapshotProduct(product);
+      return next;
+    });
     setBulkPreview(null);
   }
 
   function togglePage() {
-    if (pageSelected) {
-      setSelected({});
-    } else {
-      const next = {};
-      products.forEach((product) => { next[productKey(product)] = true; });
-      setSelected(next);
-    }
+    setSelected((current) => {
+      const next = { ...current };
+      if (pageSelected) {
+        products.forEach((product) => { delete next[productKey(product)]; });
+      } else {
+        products.forEach((product) => { next[productKey(product)] = snapshotProduct(product); });
+      }
+      return next;
+    });
     setBulkPreview(null);
+  }
+
+  async function selectAllFiltered() {
+    setSelectingAll(true);
+    setError('');
+    try {
+      const response = await fetch(`/api/products?${listParams({ keys: '1' })}`);
+      if (response.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Could not select products in this filter');
+      const next = {};
+      (payload.items || []).forEach((item) => {
+        next[productKey(item)] = snapshotProduct(item);
+      });
+      setSelected(next);
+      setBulkPreview(null);
+      setNotice(`Selected ${payload.total || payload.items?.length || 0} products in this filter.`);
+    } catch (err) {
+      setError(err.message || 'Could not select products in this filter');
+    } finally {
+      setSelectingAll(false);
+    }
+  }
+
+  function openBulkAction(action) {
+    setError('');
+    setNotice('');
+    if (bulkScope === 'selected' && !selectedProducts.length) {
+      setError(`Select products, or switch bulk change to every product in this filter.`);
+      return;
+    }
+    const count = bulkScope === 'filtered' ? (data?.total || 0) : selectedProducts.length;
+    if (!count) {
+      setError('No products match this action.');
+      return;
+    }
+    setBulkAction({ action, count });
   }
 
   function resetSendForm(sku = '') {
@@ -347,7 +451,7 @@ export default function ProductsPage() {
     try {
       const filters = scope === 'all'
         ? {}
-        : { q: search, stock, published, priceCompare };
+        : currentFilters();
       const payload = await previewSend({
         scope: scope === 'all' ? 'all' : 'missing',
         fromStore,
@@ -416,8 +520,8 @@ export default function ProductsPage() {
       mode: bulkMode,
       unit: bulkMode === 'set' ? 'amount' : bulkUnit,
       value: Number(bulkValue),
-      items: selectedProducts.map((product) => ({ storeId: product.storeId, productId: product.id })),
-      filters: { store, q: search, stock, published, priceCompare },
+      items: selectedProducts.map((product) => ({ storeId: product.storeId, productId: product.productId || product.id })),
+      filters: currentFilters(),
     };
   }
 
@@ -472,6 +576,82 @@ export default function ProductsPage() {
   const bulkCountLabel = bulkScope === 'filtered'
     ? `${data?.total || 0} products in this filter`
     : `${selectedProducts.length} selected`;
+  const bulkScopeLabel = bulkScope === 'filtered'
+    ? `${data?.total || 0} products in this filter`
+    : `${selectedProducts.length} selected products`;
+
+  function higherStoreOf(product) {
+    const store1920Price = Number(listingFor(product, 'store1920').price);
+    const hamodyPrice = Number(listingFor(product, 'hamody').price);
+    if (Number.isFinite(hamodyPrice) && Number.isFinite(store1920Price) && hamodyPrice > store1920Price) return 'hamody';
+    return 'store1920';
+  }
+
+  function openMatchPrice(product) {
+    const listings = listingsFromProduct(product).map((item) => ({ storeId: item.storeId, productId: item.productId }));
+    if (listings.length < 2) {
+      setError('This product is only on one store.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setMatchPrice({
+      title: `Make ${product.name} the same price`,
+      scope: 'selected',
+      items: listings.slice(0, 1),
+      countLabel: `${product.sku || 'No SKU'} · Choose which store price to keep.`,
+      defaultSource: higherStoreOf(product),
+    });
+  }
+
+  function openBulkAutofill() {
+    if (!selectedProducts.length) {
+      setError('Select products to auto-fill first.');
+      return;
+    }
+    const seen = new Set();
+    const items = [];
+    for (const product of selectedProducts) {
+      const key = String(product.sku || `${product.storeId}:${product.id}`).trim();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        storeId: product.storeId,
+        productId: product.productId || product.id,
+        name: product.name,
+        sku: product.sku,
+        listings: listingsFromProduct(product),
+      });
+    }
+    if (items.length > 10) {
+      setError('AI Auto Fill can run for up to 10 products at a time.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setAutofill({
+      items,
+      countLabel: `${items.length} selected product${items.length === 1 ? '' : 's'}. Each one needs an image.`,
+    });
+  }
+
+  function openBulkMatchPrice() {
+    if (bulkScope === 'selected' && !selectedProducts.length) {
+      setError('Select products, or switch bulk change to every product in this filter.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setMatchPrice({
+      title: bulkScope === 'filtered' ? 'Make filter prices the same' : 'Make selected prices the same',
+      scope: bulkScope,
+      items: selectedProducts.map((product) => ({ storeId: product.storeId, productId: product.productId || product.id })),
+      countLabel: bulkScope === 'filtered'
+        ? `${data?.total || 0} products in this filter. Choose which store price to keep.`
+        : `${selectedProducts.length} selected products. Choose which store price to keep.`,
+      defaultSource: 'store1920',
+    });
+  }
 
   return (
     <Shell title="Products" subtitle="Store1920 and Hamody side by side. Filter the gap, then change prices or send a missing listing.">
@@ -533,6 +713,28 @@ export default function ProductsPage() {
               ]}
             />
           </label>
+          <label>
+            Less than
+            <span className="less-than-fields">
+              <DropDown
+                ariaLabel="Less than"
+                value={belowKind}
+                onChange={changeFilter(setBelowKind)}
+                options={[
+                  { value: 'stock', label: 'Stock' },
+                  { value: 'price', label: 'Price' },
+                ]}
+              />
+              <input
+                type="number"
+                min="0"
+                step={belowKind === 'price' ? '0.01' : '1'}
+                value={belowAmount}
+                onChange={(event) => setBelowAmount(event.target.value)}
+                placeholder="Amount"
+              />
+            </span>
+          </label>
         </div>
 
         <div className="send-bar">
@@ -568,11 +770,26 @@ export default function ProductsPage() {
         </div>
 
         <div className="catalog-actions">
+          <button className="btn add" type="button" onClick={() => { setError(''); setNotice(''); setAddingProduct(true); }}>
+            Add product
+          </button>
           <label className="bulk-check">
             <input type="checkbox" checked={pageSelected} onChange={togglePage} />
             Select this page
           </label>
+          <button className="btn ghost" type="button" disabled={selectingAll || !data?.total} onClick={selectAllFiltered}>
+            {selectingAll ? 'Selecting…' : 'Select all in this filter'}
+          </button>
+          {selectedProducts.length ? (
+            <button className="btn ghost" type="button" onClick={() => { setSelected({}); setBulkPreview(null); }}>
+              Clear selection
+            </button>
+          ) : null}
           <span>{bulkCountLabel}</span>
+          <button className="btn" type="button" onClick={() => openBulkAction('draft')}>Draft</button>
+          <button className="btn danger" type="button" onClick={() => openBulkAction('delete')}>Delete</button>
+          <button className="btn" type="button" onClick={openBulkMatchPrice}>Make same price</button>
+          <button className="btn" type="button" onClick={openBulkAutofill}>AI Auto Fill</button>
           <DropDown
             ariaLabel="Price change scope"
             value={bulkScope}
@@ -702,6 +919,17 @@ export default function ProductsPage() {
                           <button className="btn tiny" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>
                             {product.otherStore ? 'Edit both stores' : 'Edit product'}
                           </button>
+                          <button className="btn tiny" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>
+                            AI Auto Fill
+                          </button>
+                          {product.otherStore && gap != null && gap !== 0 ? (
+                            <button className="btn tiny" type="button" onClick={() => openMatchPrice(product)}>
+                              Make same price
+                            </button>
+                          ) : null}
+                          <button className="btn tiny danger" type="button" onClick={() => { setError(''); setNotice(''); setDeleteTarget(product); }}>
+                            Delete
+                          </button>
                           {!product.otherStore && product.sku ? (
                             <button className="btn tiny send" type="button" disabled={sendingKey === key} onClick={() => askToSend(product)}>
                               Send to {other.name}
@@ -737,6 +965,84 @@ export default function ProductsPage() {
           onSaved={(message) => {
             setNotice(message);
             setEditListings(null);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {addingProduct ? (
+        <ProductEditPanel
+          create
+          onClose={() => setAddingProduct(false)}
+          onSaved={(message) => {
+            setNotice(message);
+            setAddingProduct(false);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {deleteTarget ? (
+        <DeleteProductModal
+          product={deleteTarget}
+          listings={listingsFromProduct(deleteTarget)}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={(message) => {
+            setNotice(message);
+            setDeleteTarget(null);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {autofill ? (
+        <AutofillModal
+          items={autofill.items}
+          countLabel={autofill.countLabel}
+          onClose={() => setAutofill(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) setError(`${payload.errors.length} products could not be auto-filled.`);
+            setAutofill(null);
+            setSelected({});
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {matchPrice ? (
+        <MatchPriceModal
+          title={matchPrice.title}
+          items={matchPrice.items}
+          scope={matchPrice.scope}
+          filters={currentFilters()}
+          countLabel={matchPrice.countLabel}
+          defaultSource={matchPrice.defaultSource}
+          onClose={() => setMatchPrice(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) setError(`${payload.errors.length} prices could not be matched.`);
+            setMatchPrice(null);
+            setSelected({});
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {bulkAction ? (
+        <BulkActionModal
+          action={bulkAction.action}
+          count={bulkAction.count}
+          scopeLabel={bulkScopeLabel}
+          scope={bulkScope}
+          items={selectedProducts.map((product) => ({ storeId: product.storeId, productId: product.productId || product.id }))}
+          filters={currentFilters()}
+          onClose={() => setBulkAction(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) setError(`${payload.errors.length} products could not be updated.`);
+            setBulkAction(null);
+            setSelected({});
             setReloadKey((value) => value + 1);
           }}
         />

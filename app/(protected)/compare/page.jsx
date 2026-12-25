@@ -5,6 +5,8 @@ import Shell from '@/components/Shell';
 import FilterChips from '@/components/FilterChips';
 import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
+import DeleteProductModal from '@/components/DeleteProductModal';
+import MatchPriceModal from '@/components/MatchPriceModal';
 import DropDown from '@/components/DropDown';
 import { money } from '@/lib/format';
 import { DEFAULT_COPY_OPTIONS, otherStoreId } from '@/lib/copyOptions';
@@ -39,6 +41,9 @@ export default function ComparePage() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [editListings, setEditListings] = useState(null);
+  const [addingProduct, setAddingProduct] = useState(false);
+  const [deleteRow, setDeleteRow] = useState(null);
+  const [matchRow, setMatchRow] = useState(null);
   const [copyingSku, setCopyingSku] = useState('');
   const [pending, setPending] = useState(null);
   const [bulkSend, setBulkSend] = useState(null);
@@ -87,6 +92,8 @@ export default function ComparePage() {
 
   const stats = data?.stats;
   const rows = data?.rows || [];
+  const priceDiffs = data?.priceDiffs || [];
+  const priceGapValue = match.startsWith('price:') ? match : 'price';
 
   function openEditor(row) {
     const listings = [];
@@ -248,7 +255,7 @@ export default function ComparePage() {
       </div>
       <div className="toolbar filters">
         <FilterChips
-          value={match}
+          value={match.startsWith('price') ? 'price' : match}
           onChange={(value) => { setMatch(value); setPage(1); }}
           options={[
             { value: 'all', label: 'All SKUs' },
@@ -260,6 +267,19 @@ export default function ComparePage() {
             { value: 'hamody', label: 'Only Hamody' },
           ]}
         />
+        {priceDiffs.length ? (
+          <FilterChips
+            value={match.startsWith('price') ? priceGapValue : ''}
+            onChange={(value) => { setMatch(value); setPage(1); }}
+            options={[
+              { value: 'price', label: 'Any price gap' },
+              ...priceDiffs.map((item) => ({
+                value: `price:${item.amount}`,
+                label: `AED ${item.amount} · ${item.count}`,
+              })),
+            ]}
+          />
+        ) : null}
         <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search SKU or product name" />
         <div className="send-bar-row">
           <label>
@@ -281,6 +301,9 @@ export default function ComparePage() {
           </button>
           <button className="btn send" type="button" disabled={copyingSku === 'preview'} onClick={() => openStoreSend('all')}>
             Send all from {STORE_NAMES[sendFromStore]}
+          </button>
+          <button className="btn add" type="button" onClick={() => { setError(''); setNotice(''); setAddingProduct(true); }}>
+            Add product
           </button>
         </div>
       </div>
@@ -345,6 +368,14 @@ export default function ComparePage() {
                     <button className="btn tiny" type="button" onClick={() => openEditor(row)}>
                       {row.store1920 && row.hamody ? 'Edit both stores' : 'Edit product'}
                     </button>
+                    {row.both && row.priceMismatch ? (
+                      <button className="btn tiny" type="button" onClick={() => { setError(''); setNotice(''); setMatchRow(row); }}>
+                        Make same price
+                      </button>
+                    ) : null}
+                    <button className="btn tiny danger" type="button" onClick={() => { setError(''); setNotice(''); setDeleteRow(row); }}>
+                      Delete
+                    </button>
                     {row.onlyStore1920 || row.onlyHamody ? (
                       <button className="btn tiny send" type="button" disabled={copyingSku === row.sku} onClick={() => copyRow(row)}>
                         {copyingSku === row.sku ? 'Sending…' : row.onlyStore1920 ? 'Send to Hamody' : 'Send to Store1920'}
@@ -372,6 +403,54 @@ export default function ComparePage() {
           onSaved={(message) => {
             setNotice(message);
             setEditListings(null);
+            setForceRefresh(true);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {addingProduct ? (
+        <ProductEditPanel
+          create
+          onClose={() => setAddingProduct(false)}
+          onSaved={(message) => {
+            setNotice(message);
+            setAddingProduct(false);
+            setForceRefresh(true);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {matchRow ? (
+        <MatchPriceModal
+          title={`Make ${matchRow.name || matchRow.sku} the same price`}
+          items={[{ storeId: 'store1920', productId: matchRow.store1920.id }]}
+          scope="selected"
+          countLabel={`${matchRow.sku || 'No SKU'} · Choose which store price to keep.`}
+          defaultSource={Number(matchRow.hamody?.price) > Number(matchRow.store1920?.price) ? 'hamody' : 'store1920'}
+          onClose={() => setMatchRow(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) setError(`${payload.errors.length} prices could not be matched.`);
+            setMatchRow(null);
+            setForceRefresh(true);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {deleteRow ? (
+        <DeleteProductModal
+          product={{ name: deleteRow.name, sku: deleteRow.sku }}
+          listings={[
+            deleteRow.store1920?.id ? { storeId: 'store1920', productId: deleteRow.store1920.id } : null,
+            deleteRow.hamody?.id ? { storeId: 'hamody', productId: deleteRow.hamody.id } : null,
+          ].filter(Boolean)}
+          onClose={() => setDeleteRow(null)}
+          onDeleted={(message) => {
+            setNotice(message);
+            setDeleteRow(null);
             setForceRefresh(true);
             setReloadKey((value) => value + 1);
           }}
