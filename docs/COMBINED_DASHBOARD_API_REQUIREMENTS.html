@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Combined Dashboard — Developer Requirements</title>
+  <style>
+    :root {
+      --ink: #1c1917;
+      --muted: #57534e;
+      --line: #e7e5e4;
+      --paper: #fffdf9;
+      --bg: #f5f1ea;
+      --store: #9a3412;
+      --hamody: #0f766e;
+      --gold: #b45309;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.5;
+    }
+    .page {
+      max-width: 920px;
+      margin: 24px auto 48px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      padding: 40px 48px 56px;
+    }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    h2 {
+      font-size: 20px;
+      margin: 32px 0 12px;
+      padding-bottom: 6px;
+      border-bottom: 2px solid var(--ink);
+    }
+    h3 { font-size: 16px; margin: 20px 0 8px; }
+    p, li { color: var(--ink); }
+    .meta { color: var(--muted); margin: 0 0 20px; }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 20px; }
+    .badge {
+      border: 1px solid var(--line);
+      padding: 4px 10px;
+      font-size: 13px;
+      background: #fff;
+    }
+    .badge.store { border-color: #fdba74; color: var(--store); }
+    .badge.hamody { border-color: #5eead4; color: var(--hamody); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 16px;
+      font-size: 14px;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #faf7f2; }
+    code, pre {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 13px;
+    }
+    pre {
+      background: #1c1917;
+      color: #fafaf9;
+      padding: 12px 14px;
+      overflow: auto;
+    }
+    .note {
+      background: #fff7ed;
+      border-left: 4px solid var(--gold);
+      padding: 10px 12px;
+      margin: 12px 0;
+    }
+    .ok { color: #166534; font-weight: 600; }
+    .warn { color: #9a3412; font-weight: 600; }
+    .copy {
+      background: #fafaf9;
+      border: 1px dashed #a8a29e;
+      padding: 12px 14px;
+      white-space: pre-wrap;
+      font-size: 14px;
+    }
+    .sign {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-top: 12px;
+    }
+    .box {
+      border: 1px solid var(--line);
+      min-height: 88px;
+      padding: 10px;
+    }
+    @media print {
+      body { background: #fff; }
+      .page { margin: 0; border: 0; max-width: none; padding: 0; }
+    }
+    @media (max-width: 720px) {
+      .page { margin: 0; padding: 20px; }
+      .sign { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <article class="page">
+    <h1>Combined Dashboard — Developer Requirements</h1>
+    <p class="meta">
+      Document for Store1920 developer and Hamody developer<br />
+      Combined orders + products dashboard · 25 December 2026
+    </p>
+    <div class="badges">
+      <span class="badge store">store1920.com</span>
+      <span class="badge hamody">hamody.com</span>
+      <span class="badge">Read only · Orders + Products</span>
+    </div>
+
+    <h2>1. Purpose</h2>
+    <p>We are building <strong>one dashboard</strong> that can see orders and products from both websites.</p>
+    <table>
+      <thead>
+        <tr><th>Website</th><th>Seller dashboard</th><th>Login</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Store1920</td>
+          <td>https://www.store1920.com/store</td>
+          <td>https://www.store1920.com/store/login</td>
+        </tr>
+        <tr>
+          <td>Hamody</td>
+          <td>https://www.hamody.com/store</td>
+          <td>https://www.hamody.com/store/login</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Staff should filter by <strong>All / Store1920 / Hamody</strong>. First version is <strong>view only</strong>.</p>
+
+    <h2>2. What already works</h2>
+    <p>Public product lists are live, but they are shop catalog only. Orders are private and currently return <strong>401</strong> without a key or seller login.</p>
+    <table>
+      <thead>
+        <tr><th>Website</th><th>Public products API</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Store1920</td>
+          <td><code>GET https://www.store1920.com/api/products?paginated=true&amp;page=1&amp;limit=20</code></td>
+        </tr>
+        <tr>
+          <td>Hamody</td>
+          <td><code>GET https://www.hamody.com/api/products?paginated=true&amp;page=1&amp;limit=20</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Current live status</h2>
+    <table>
+      <thead>
+        <tr><th>Item</th><th>Store1920</th><th>Hamody</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Website live</td><td class="ok">Yes</td><td class="ok">Yes</td></tr>
+        <tr><td>Public products API</td><td class="ok">Yes</td><td class="ok">Yes</td></tr>
+        <tr><td>Seller orders / products API</td><td>Login required</td><td>Login required</td></tr>
+        <tr><td>Warehouse orders API</td><td>Key required</td><td>Key required</td></tr>
+        <tr><td>ERP products/stock API</td><td class="ok">Live, key required</td><td class="warn">404 — not live</td></tr>
+      </tbody>
+    </table>
+
+    <h2>4. What we need from BOTH developers</h2>
+    <h3>4.1 Access keys (read-only)</h3>
+    <table>
+      <thead>
+        <tr><th>Item</th><th>Required</th><th>Why</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>WAREHOUSE_SCANNER_API_KEY</code></td><td>Yes</td><td>Read warehouse orders</td></tr>
+        <tr><td><code>WAREHOUSE_STORE_ID</code></td><td>Yes</td><td>Required with the warehouse key</td></tr>
+        <tr><td>Key enabled on production</td><td>Yes</td><td>Local/dev keys are not enough</td></tr>
+      </tbody>
+    </table>
+    <pre>x-warehouse-key: &lt;WAREHOUSE_SCANNER_API_KEY&gt;</pre>
+    <div class="note">If warehouse keys cannot be shared, send a new read-only dashboard API key, or a dedicated seller account. Do not send customer passwords.</div>
+
+    <h3>4.2 Live endpoints that must work</h3>
+    <table>
+      <thead>
+        <tr><th>Method</th><th>Endpoint</th><th>Use</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>GET</td><td><code>/api/warehouse/orders?page=1&amp;limit=50</code></td><td>Order list</td></tr>
+        <tr><td>GET</td><td><code>/api/warehouse/orders?q=SEARCH</code></td><td>Search order number, name, phone, AWB</td></tr>
+        <tr><td>GET</td><td><code>/api/warehouse/orders?status=ORDER_PLACED</code></td><td>Status filter</td></tr>
+        <tr><td>GET</td><td><code>/api/warehouse/orders?fromDate=&amp;toDate=</code></td><td>Date filter</td></tr>
+        <tr><td>GET</td><td><code>/api/warehouse/tracking/[orderId]</code></td><td>One order detail</td></tr>
+        <tr><td>GET</td><td><code>/api/store/product?page=1&amp;limit=50&amp;manage=true</code></td><td>Dashboard products, including unpublished</td></tr>
+        <tr><td>GET</td><td><code>/api/store/product?productId=PRODUCT_ID</code></td><td>One product detail</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.3 Required order fields</h3>
+    <p>Order ID, order number, created date, status, payment method, paid flag, total, customer name, phone, email, city/address, tracking/AWB, and line items (name, SKU, quantity, price).</p>
+
+    <h3>4.4 Required product fields</h3>
+    <p>Product ID, name, SKU, slug, price, compare-at price, stock quantity, in stock, published, image URL, brand, updated date.</p>
+
+    <h3>4.5 Also confirm</h3>
+    <ul>
+      <li>Pagination with total count and total pages</li>
+      <li>Search and filters</li>
+      <li>One sample order JSON and one sample product JSON</li>
+      <li>Server-to-server access over HTTPS</li>
+      <li>Read-only access for this first version</li>
+    </ul>
+
+    <h2>5. Extra request: Store1920 developer</h2>
+    <p>Store1920 ERP is already live. Please also send production <code>ERP_API_KEY</code> and confirm:</p>
+    <ul>
+      <li><code>GET https://www.store1920.com/api/erp/products</code></li>
+      <li><code>GET https://www.store1920.com/api/erp/stock</code></li>
+    </ul>
+    <pre>x-erp-key: &lt;ERP_API_KEY&gt;</pre>
+    <div class="note">ERP is useful for products and stock. ERP does not replace orders. Orders still need warehouse or seller API access.</div>
+
+    <h2>6. Extra request: Hamody developer</h2>
+    <p>Live check on 25 December 2026:</p>
+    <pre>GET https://www.hamody.com/api/erp/products?limit=1
+→ 404 Not Found</pre>
+    <p>Please either deploy ERP on production and send <code>ERP_API_KEY</code>, or confirm warehouse + seller APIs only.</p>
+
+    <h2>7. Access level</h2>
+    <table>
+      <thead>
+        <tr><th>Action</th><th>Needed now?</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>View orders and products</td><td>Yes</td></tr>
+        <tr><td>Search and filter</td><td>Yes</td></tr>
+        <tr><td>Change order status, pack, ship, edit stock/price, delete</td><td>No</td></tr>
+      </tbody>
+    </table>
+
+    <h2>8. What not to send</h2>
+    <ul>
+      <li>Customer login passwords</li>
+      <li>Full database dump, unless API access is refused</li>
+      <li>Payment secret keys</li>
+      <li>Write/admin keys, unless edit access is requested later</li>
+    </ul>
+    <p>Send API keys privately, not in a public group chat.</p>
+
+    <h2>9. Reply checklist</h2>
+    <h3>Store1920</h3>
+    <table>
+      <thead>
+        <tr><th>Check</th><th>Yes / No</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Warehouse key sent</td><td></td><td></td></tr>
+        <tr><td>Warehouse store ID sent</td><td></td><td></td></tr>
+        <tr><td><code>/api/warehouse/orders</code> works on production</td><td></td><td></td></tr>
+        <tr><td><code>/api/store/product?manage=true</code> can be used</td><td></td><td></td></tr>
+        <tr><td>ERP key sent</td><td></td><td></td></tr>
+        <tr><td>Sample order JSON and product JSON sent</td><td></td><td></td></tr>
+        <tr><td>Read-only access confirmed</td><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <div class="sign">
+      <div class="box">Store1920 contact name:</div>
+      <div class="box">Date sent:</div>
+    </div>
+
+    <h3>Hamody</h3>
+    <table>
+      <thead>
+        <tr><th>Check</th><th>Yes / No</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Warehouse key sent</td><td></td><td></td></tr>
+        <tr><td>Warehouse store ID sent</td><td></td><td></td></tr>
+        <tr><td><code>/api/warehouse/orders</code> works on production</td><td></td><td></td></tr>
+        <tr><td><code>/api/store/product?manage=true</code> can be used</td><td></td><td></td></tr>
+        <tr><td>ERP deployed on production</td><td></td><td></td></tr>
+        <tr><td>Sample order JSON and product JSON sent</td><td></td><td></td></tr>
+        <tr><td>Read-only access confirmed</td><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <div class="sign">
+      <div class="box">Hamody contact name:</div>
+      <div class="box">Date sent:</div>
+    </div>
+
+    <h2>10. Copy-paste message for both developers</h2>
+    <div class="copy">We are building one dashboard for Store1920 and Hamody to view orders and products from both websites.
+
+Please send read-only production access:
+
+1. WAREHOUSE_SCANNER_API_KEY
+2. WAREHOUSE_STORE_ID
+3. Confirm these live endpoints work:
+   - GET /api/warehouse/orders
+   - GET /api/warehouse/tracking/[orderId]
+   - GET /api/store/product?manage=true
+4. Sample JSON for 1 order and 1 product
+5. Pagination, search, status, and date filters
+6. Read-only access only. No edit or delete.
+
+Store1920: also send production ERP_API_KEY.
+Hamody: /api/erp/products currently returns 404. Please deploy ERP or confirm warehouse/seller APIs instead.
+
+Please send keys privately.</div>
+
+    <h2>11. Copy-paste message: Store1920 only</h2>
+    <div class="copy">Store1920 team: please send production read-only access for the combined dashboard.
+
+Need:
+- WAREHOUSE_SCANNER_API_KEY
+- WAREHOUSE_STORE_ID
+- ERP_API_KEY
+- Confirm /api/warehouse/orders, /api/store/product?manage=true, /api/erp/products, /api/erp/stock
+- Sample JSON for 1 order and 1 product
+
+Access needed: view orders and products only.</div>
+
+    <h2>12. Copy-paste message: Hamody only</h2>
+    <div class="copy">Hamody team: please send production read-only access for the combined dashboard.
+
+Need:
+- WAREHOUSE_SCANNER_API_KEY
+- WAREHOUSE_STORE_ID
+- Confirm /api/warehouse/orders and /api/store/product?manage=true
+- Sample JSON for 1 order and 1 product
+- ERP: https://www.hamody.com/api/erp/products currently returns 404. Please deploy it and send ERP_API_KEY, or confirm warehouse/seller APIs instead.
+
+Access needed: view orders and products only.</div>
+  </article>
+</body>
+</html>

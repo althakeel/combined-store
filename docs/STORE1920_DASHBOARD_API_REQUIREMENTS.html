@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Store1920 — Combined Dashboard API Requirements</title>
+  <style>
+    :root { --ink:#1c1917; --muted:#57534e; --line:#e7e5e4; --paper:#fffdf9; --bg:#f5f1ea; --store:#9a3412; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:"Segoe UI", Tahoma, sans-serif; color:var(--ink); background:var(--bg); line-height:1.5; }
+    .page { max-width:960px; margin:24px auto 48px; background:var(--paper); border:1px solid var(--line); padding:40px 48px 56px; }
+    h1 { font-size:28px; margin:0 0 8px; }
+    h2 { font-size:20px; margin:32px 0 12px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
+    h3 { font-size:16px; margin:20px 0 8px; }
+    .meta { color:var(--muted); margin:0 0 16px; }
+    .badge { display:inline-block; border:1px solid #fdba74; color:var(--store); padding:4px 10px; font-size:13px; background:#fff; margin:0 8px 16px 0; }
+    table { width:100%; border-collapse:collapse; margin:10px 0 16px; font-size:14px; }
+    th, td { border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
+    th { background:#faf7f2; }
+    code, pre { font-family:Consolas, "Courier New", monospace; font-size:13px; }
+    pre { background:#1c1917; color:#fafaf9; padding:12px 14px; overflow:auto; }
+    .note { background:#fff7ed; border-left:4px solid #b45309; padding:10px 12px; margin:12px 0; }
+    .warn { color:#9a3412; font-weight:600; }
+    .ok { color:#166534; font-weight:600; }
+    .copy { background:#fafaf9; border:1px dashed #a8a29e; padding:12px 14px; white-space:pre-wrap; font-size:14px; }
+    .sign { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:12px; }
+    .box { border:1px solid var(--line); min-height:88px; padding:10px; }
+    @media print { body { background:#fff; } .page { margin:0; border:0; max-width:none; padding:0; } }
+    @media (max-width:720px) { .page { margin:0; padding:20px; } .sign { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <article class="page">
+    <h1>Store1920 — Combined Dashboard API Requirements</h1>
+    <p class="meta">Document for Store1920 developer only<br />store1920.com · 25 December 2026 · Read only</p>
+    <span class="badge">store1920.com</span>
+    <span class="badge">Orders + Products</span>
+    <p>Store1920 orders and products for one combined dashboard that also shows Hamody. This document is only for Store1920.</p>
+    <table>
+      <tbody>
+        <tr><th>Website</th><td>https://www.store1920.com</td></tr>
+        <tr><th>Seller dashboard</th><td>https://www.store1920.com/store</td></tr>
+        <tr><th>Login</th><td>https://www.store1920.com/store/login</td></tr>
+      </tbody>
+    </table>
+    <p>Please send Store1920 production access so the combined dashboard can view Store1920 orders and products. First version is view only.</p>
+
+    <h2>1. Purpose</h2>
+    <p>Build one dashboard that shows orders and products from Store1920 and Hamody. Access needed now is read only: view, search, filter, and compare Store1920 orders and products.</p>
+
+    <h2>2. What already works on Store1920</h2>
+    <p>Checked on production on 25 December 2026.</p>
+    <table>
+      <thead><tr><th>Item</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Website live</td><td class="ok">Yes</td></tr>
+        <tr><td>Public products API</td><td class="ok">Yes — shop catalog only. <code>GET /api/products?limit=1</code> returns 200</td></tr>
+        <tr><td>Seller orders / products API</td><td>Login required. <code>GET /api/store/product</code> without a seller token returns 401</td></tr>
+        <tr><td>Warehouse orders API</td><td>Key required. Without key: 401 Unauthorized</td></tr>
+        <tr><td>ERP API</td><td class="ok">Live. <code>GET /api/erp/products?limit=1</code> returns 401 without <code>x-erp-key</code></td></tr>
+      </tbody>
+    </table>
+    <div class="note">Public products are not enough for dashboard products or orders.</div>
+
+    <h2>3. What Store1920 developer must send</h2>
+    <h3>3.1 Production keys</h3>
+    <table>
+      <thead><tr><th>Item</th><th>Required</th></tr></thead>
+      <tbody>
+        <tr><td><code>WAREHOUSE_SCANNER_API_KEY</code></td><td>Yes</td></tr>
+        <tr><td><code>WAREHOUSE_STORE_ID</code></td><td>Yes</td></tr>
+        <tr><td><code>ERP_API_KEY</code></td><td>Yes</td></tr>
+        <tr><td>Enabled on production</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+    <pre>x-warehouse-key: &lt;WAREHOUSE_SCANNER_API_KEY&gt;
+x-erp-key: &lt;ERP_API_KEY&gt;</pre>
+    <p>Warehouse order routes also accept a seller Firebase ID token:</p>
+    <pre>Authorization: Bearer &lt;Firebase ID token&gt;</pre>
+    <p>If warehouse keys cannot be shared, send a new read-only dashboard API key, or a dedicated Store1920 seller account. Do not send customer passwords.</p>
+    <div class="note"><code>GET /api/store/product?manage=true</code> needs a seller Bearer token. A warehouse key or ERP key alone does not open that route. Send a dedicated seller account with view access to products, or confirm another read-only product path that returns price, stock, SKU, and published status.</div>
+
+    <h3>3.2 Live endpoints that must work</h3>
+    <table>
+      <thead><tr><th>Method</th><th>Full URL</th><th>Use</th><th>Production now</th></tr></thead>
+      <tbody>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/warehouse/orders?page=1&amp;limit=50</code></td><td>Order list</td><td>Live. 401 without key</td></tr>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/warehouse/orders?q=SEARCH</code></td><td>Search</td><td>q matches order number, name, phone, email, city, and tracking</td></tr>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/warehouse/tracking/[orderId]</code></td><td>Order detail</td><td>orderId must be the Mongo _id</td></tr>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/store/product?page=1&amp;limit=50&amp;manage=true</code></td><td>Dashboard products</td><td>Seller login required</td></tr>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/store/product?productId=PRODUCT_ID</code></td><td>Product detail</td><td>Seller login required</td></tr>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/erp/products?limit=100</code></td><td>ERP catalog</td><td>Live. 401 without ERP key</td></tr>
+        <tr><td>GET</td><td><code>https://www.store1920.com/api/erp/stock?limit=100</code></td><td>ERP stock</td><td>Live. ERP key required</td></tr>
+      </tbody>
+    </table>
+    <p><code>GET /api/warehouse/tracking/[orderId]</code> accepts only the 24-character Mongo <code>_id</code>. To open an order by short order number or AWB:</p>
+    <pre>GET https://www.store1920.com/api/warehouse/tracking?q=ORDER_OR_AWB
+x-warehouse-key: &lt;WAREHOUSE_SCANNER_API_KEY&gt;</pre>
+    <p>Search on products uses <code>search</code>, not <code>q</code>:</p>
+    <pre>GET https://www.store1920.com/api/store/product?page=1&amp;limit=50&amp;manage=true&amp;search=SEARCH
+Authorization: Bearer &lt;seller Firebase ID token&gt;</pre>
+    <p>ERP product search:</p>
+    <pre>GET https://www.store1920.com/api/erp/products?q=SEARCH&amp;limit=100
+x-erp-key: &lt;ERP_API_KEY&gt;</pre>
+
+    <h3>3.3 ERP status on Store1920</h3>
+    <pre>GET https://www.store1920.com/api/erp/products?limit=1
+→ 401 Unauthorized on production on 25 December 2026 without a key. The route is live.</pre>
+    <p>ERP is useful for catalog and stock. ERP does not replace orders. ERP product rows currently return <code>sku</code>, <code>productName</code>, <code>category</code>, <code>active</code>, and <code>imageUrl</code>. They do not return price. Stock is a separate call: <code>GET /api/erp/stock</code>.</p>
+    <p>Please send production <code>ERP_API_KEY</code> and confirm both <code>/api/erp/products</code> and <code>/api/erp/stock</code>.</p>
+
+    <h2>4. Required order fields</h2>
+    <p>Order ID, order number, created date, status, payment method, paid flag, total, customer name, phone, email, city/address, tracking/AWB, and line items (name, SKU, quantity, price).</p>
+    <h3>Current warehouse payload</h3>
+    <table>
+      <thead><tr><th>Required field</th><th>Warehouse field now</th><th>Present</th></tr></thead>
+      <tbody>
+        <tr><td>Order ID</td><td><code>orderId</code></td><td>Yes</td></tr>
+        <tr><td>Order number</td><td><code>shortOrderNumber</code></td><td>Yes</td></tr>
+        <tr><td>Created date</td><td><code>createdAt</code></td><td>Yes</td></tr>
+        <tr><td>Status</td><td><code>status</code></td><td>Yes</td></tr>
+        <tr><td>Payment method</td><td><code>paymentMethod</code></td><td>Yes</td></tr>
+        <tr><td>Paid flag</td><td>—</td><td class="warn">No. Stored as isPaid / paymentStatus. Not returned by the warehouse serializer</td></tr>
+        <tr><td>Total</td><td><code>total</code>, <code>currency</code></td><td>Yes</td></tr>
+        <tr><td>Customer name / phone / email</td><td><code>customer.name</code>, <code>customer.phone</code>, <code>customer.email</code></td><td>Yes</td></tr>
+        <tr><td>City / address</td><td><code>shippingAddress</code></td><td>Yes</td></tr>
+        <tr><td>Tracking / AWB</td><td><code>trackingNumber</code>, <code>emxTrackingNumber</code>, <code>waslahTrackingNumber</code></td><td>Yes for EMX / Waslah. Next Drop AWB is not exposed as trackingNumber</td></tr>
+        <tr><td>Line name / SKU / quantity</td><td><code>items[].name</code>, <code>items[].sku</code>, <code>items[].quantity</code></td><td>Yes</td></tr>
+        <tr><td>Line price</td><td>—</td><td class="warn">No. Line items return name, SKU, quantity, product id, image, and variant options</td></tr>
+      </tbody>
+    </table>
+    <p>Please either add <code>isPaid</code> / <code>paymentStatus</code> and line <code>price</code> to the warehouse payload, or confirm the seller orders API as the order source. Seller orders live at <code>GET /api/store/orders</code> and return the full order, including paid flag and line prices.</p>
+
+    <h2>5. Required product fields</h2>
+    <table>
+      <thead><tr><th>Required field</th><th>Store1920 field now</th><th>Present on manage list</th></tr></thead>
+      <tbody>
+        <tr><td>Product ID</td><td><code>_id</code></td><td>Yes</td></tr>
+        <tr><td>Name / SKU / Slug</td><td><code>name</code>, <code>sku</code>, <code>slug</code></td><td>Yes</td></tr>
+        <tr><td>Price</td><td><code>price</code> or <code>AED</code>. Variant products may show <code>minVariantPrice</code></td><td>Yes</td></tr>
+        <tr><td>Compare-at price</td><td><code>mrp</code></td><td>Yes</td></tr>
+        <tr><td>Stock / in stock / published</td><td><code>stockQuantity</code>, <code>inStock</code>, <code>published</code></td><td>Yes</td></tr>
+        <tr><td>Image URL</td><td><code>images[0]</code> or <code>externalImages[0]</code></td><td>Yes</td></tr>
+        <tr><td>Brand</td><td><code>brand</code></td><td class="warn">No on the current manage-list field set. Product detail includes brand</td></tr>
+        <tr><td>Updated date</td><td>—</td><td class="warn">No on the manage list. Product detail includes updatedAt</td></tr>
+      </tbody>
+    </table>
+    <div class="note">Public Store1920 product images on store1920-images.s3.ap-south-1.amazonaws.com loaded successfully on 25 December 2026. Please confirm dashboard product images are also readable by the combined dashboard. ERP <code>/api/erp/products</code> is not enough for product compare, because it does not return price.</div>
+
+    <h2>6. Also send</h2>
+    <table>
+      <thead><tr><th>API</th><th>Pagination</th><th>Search</th><th>Filters available now</th></tr></thead>
+      <tbody>
+        <tr><td><code>/api/warehouse/orders</code></td><td>page, limit (default 50, max 100). Response includes page, limit, total, totalPages</td><td>q</td><td>status, fromDate, toDate, shipment, live</td></tr>
+        <tr><td><code>/api/store/product?manage=true</code></td><td>page, limit (max 500). Response includes pagination</td><td>search</td><td>inStock, category, brand / brands, skuStatus, minStock, priceAbove, sort</td></tr>
+        <tr><td><code>/api/warehouse/tracking?q=</code></td><td>Single lookup</td><td>Order number, Mongo id, or AWB</td><td>Optional live=true</td></tr>
+        <tr><td><code>/api/erp/products</code></td><td>limit (default 100, max 500), cursor</td><td>q, exact sku</td><td>active, updatedSince</td></tr>
+        <tr><td><code>/api/erp/stock</code></td><td>limit, cursor</td><td>exact sku</td><td>locationCode, below, updatedSince</td></tr>
+      </tbody>
+    </table>
+    <p>Please send one real sanitized order list item, one real sanitized order detail, and one real dashboard product. Remove customer phone, email, and street address from anything shared outside a private channel.</p>
+    <p>The combined dashboard will call Store1920 from a server, over HTTPS, against <code>https://www.store1920.com</code>. Please confirm production accepts those server requests with the key or seller token you send.</p>
+
+    <h2>7. Access level</h2>
+    <table>
+      <thead><tr><th>Action</th><th>Needed now?</th></tr></thead>
+      <tbody>
+        <tr><td>View Store1920 orders and products</td><td>Yes</td></tr>
+        <tr><td>Search, filter, and compare</td><td>Yes</td></tr>
+        <tr><td>Edit, pack, ship, delete</td><td>No</td></tr>
+      </tbody>
+    </table>
+
+    <h2>8. What not to send</h2>
+    <ul>
+      <li>Customer login passwords</li>
+      <li>Full database dump, unless API access is refused</li>
+      <li>Payment secret keys</li>
+      <li>Write / admin keys</li>
+    </ul>
+
+    <h2>9. Store1920 reply checklist</h2>
+    <table>
+      <thead><tr><th>Check</th><th>Yes / No</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Warehouse key sent</td><td></td><td></td></tr>
+        <tr><td>Warehouse store ID sent</td><td></td><td></td></tr>
+        <tr><td>ERP key sent</td><td></td><td></td></tr>
+        <tr><td><code>/api/warehouse/orders</code> works on production</td><td></td><td>Production returns 401 without a key on 25 December 2026</td></tr>
+        <tr><td><code>/api/store/product?manage=true</code> can be used</td><td></td><td>Needs seller Bearer token</td></tr>
+        <tr><td><code>/api/erp/products</code> works on production</td><td></td><td>Production returns 401 without ERP key</td></tr>
+        <tr><td><code>/api/erp/stock</code> works on production</td><td></td><td></td></tr>
+        <tr><td>Sample order JSON sent</td><td></td><td></td></tr>
+        <tr><td>Sample product JSON sent</td><td></td><td></td></tr>
+        <tr><td>Read-only access confirmed</td><td></td><td></td></tr>
+        <tr><td>Paid flag and line price confirmed</td><td></td><td>Missing from current warehouse order payload</td></tr>
+        <tr><td>Brand and updated date confirmed</td><td></td><td>Missing from current manage-list payload</td></tr>
+      </tbody>
+    </table>
+    <div class="sign">
+      <div class="box">Store1920 contact name:</div>
+      <div class="box">Date sent:</div>
+    </div>
+
+    <h2>10. Copy-paste message for Store1920 developer</h2>
+    <div class="copy">Store1920 team: please send production read-only access for the combined dashboard.
+
+Need:
+- WAREHOUSE_SCANNER_API_KEY
+- WAREHOUSE_STORE_ID
+- ERP_API_KEY
+- Confirm /api/warehouse/orders, /api/store/product?manage=true, /api/erp/products, and /api/erp/stock
+- Sample JSON for 1 order and 1 product
+
+Also confirm:
+- Paid flag and line price, because the current warehouse order payload does not return them
+- Brand and updated date, because the current manage-list payload does not return them
+- Seller product access, because manage=true needs a seller login and the warehouse key or ERP key alone is not enough
+
+Access needed: view Store1920 orders and products only.
+Please send keys privately.</div>
+  </article>
+</body>
+</html>

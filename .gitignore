@@ -1,0 +1,12 @@
+node_modules
+.next
+out
+.env
+.env.local
+.env*.local
+.env.store1920
+.env.hamody
+.env*
+!.env.example
+npm-debug.log*
+.cache
