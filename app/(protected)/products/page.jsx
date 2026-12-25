@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import Shell from '@/components/Shell';
 import SendPriceModal from '@/components/SendPriceModal';
+import ProductEditPanel from '@/components/ProductEditPanel';
+import DropDown from '@/components/DropDown';
 import { money } from '@/lib/format';
 import { DEFAULT_COPY_OPTIONS, otherStoreId } from '@/lib/copyOptions';
 import { previewSend, sendInBatches } from '@/lib/sendClient';
@@ -56,6 +58,17 @@ function listingFor(product, storeId) {
   return { present: false };
 }
 
+function listingsFromProduct(product) {
+  const listings = [];
+  if (product.storeId === 'store1920') listings.push({ storeId: 'store1920', productId: product.id });
+  if (product.storeId === 'hamody') listings.push({ storeId: 'hamody', productId: product.id });
+  if (product.otherStore?.id) {
+    const otherId = product.storeId === 'store1920' ? 'hamody' : 'store1920';
+    listings.push({ storeId: otherId, productId: product.otherStore.id });
+  }
+  return listings;
+}
+
 function priceGap(product) {
   if (!product.otherStore) return null;
   const left = Number(product.storeId === 'store1920' ? product.price : product.otherStore.price);
@@ -93,6 +106,7 @@ export default function ProductsPage() {
   const [bulkSaving, setBulkSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [editListings, setEditListings] = useState(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -130,6 +144,18 @@ export default function ProductsPage() {
       });
     return () => { ignore = true; };
   }, [store, search, stock, published, priceCompare, page, reloadKey]);
+
+  useEffect(() => {
+    function refresh() {
+      if (document.visibilityState === 'visible') setReloadKey((value) => value + 1);
+    }
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const products = data?.products || [];
   const selectedProducts = useMemo(
@@ -454,38 +480,58 @@ export default function ProductsPage() {
           <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search name, SKU, brand" />
           <label>
             Store
-            <select value={store} onChange={(event) => changeFilter(setStore)(event.target.value)}>
-              <option value="all">All stores</option>
-              <option value="store1920">Store1920</option>
-              <option value="hamody">Hamody</option>
-            </select>
+            <DropDown
+              ariaLabel="Store"
+              value={store}
+              onChange={changeFilter(setStore)}
+              options={[
+                { value: 'all', label: 'All stores' },
+                { value: 'store1920', label: 'Store1920' },
+                { value: 'hamody', label: 'Hamody' },
+              ]}
+            />
           </label>
           <label>
             Price
-            <select value={priceCompare} onChange={(event) => changeFilter(setPriceCompare)(event.target.value)}>
-              <option value="all">Any price</option>
-              <option value="store1920_higher">Store1920 higher</option>
-              <option value="hamody_higher">Hamody higher</option>
-              <option value="same">Same price</option>
-              <option value="diff">Price different</option>
-            </select>
+            <DropDown
+              ariaLabel="Price"
+              value={priceCompare}
+              onChange={changeFilter(setPriceCompare)}
+              options={[
+                { value: 'all', label: 'Any price' },
+                { value: 'store1920_higher', label: 'Store1920 higher' },
+                { value: 'hamody_higher', label: 'Hamody higher' },
+                { value: 'same', label: 'Same price' },
+                { value: 'diff', label: 'Price different' },
+              ]}
+            />
           </label>
           <label>
             Stock
-            <select value={stock} onChange={(event) => changeFilter(setStock)(event.target.value)}>
-              <option value="all">All stock</option>
-              <option value="in">In stock</option>
-              <option value="low">Low stock</option>
-              <option value="out">Out of stock</option>
-            </select>
+            <DropDown
+              ariaLabel="Stock"
+              value={stock}
+              onChange={changeFilter(setStock)}
+              options={[
+                { value: 'all', label: 'All stock' },
+                { value: 'in', label: 'In stock' },
+                { value: 'low', label: 'Low stock' },
+                { value: 'out', label: 'Out of stock' },
+              ]}
+            />
           </label>
           <label>
             Status
-            <select value={published} onChange={(event) => changeFilter(setPublished)(event.target.value)}>
-              <option value="all">Any status</option>
-              <option value="yes">Published</option>
-              <option value="no">Unpublished</option>
-            </select>
+            <DropDown
+              ariaLabel="Status"
+              value={published}
+              onChange={changeFilter(setPublished)}
+              options={[
+                { value: 'all', label: 'Any status' },
+                { value: 'yes', label: 'Published' },
+                { value: 'no', label: 'Unpublished' },
+              ]}
+            />
           </label>
         </div>
 
@@ -494,10 +540,15 @@ export default function ProductsPage() {
             <strong>Send products</strong>
             <label>
               From
-              <select value={sendFromStore} onChange={(event) => setSendFromStore(event.target.value)}>
-                <option value="store1920">Store1920</option>
-                <option value="hamody">Hamody</option>
-              </select>
+              <DropDown
+                ariaLabel="Send from store"
+                value={sendFromStore}
+                onChange={setSendFromStore}
+                options={[
+                  { value: 'store1920', label: 'Store1920' },
+                  { value: 'hamody', label: 'Hamody' },
+                ]}
+              />
             </label>
             <span>to {STORE_NAMES[otherStoreId(sendFromStore)]}</span>
             <input
@@ -522,25 +573,45 @@ export default function ProductsPage() {
             Select this page
           </label>
           <span>{bulkCountLabel}</span>
-          <select value={bulkScope} onChange={(event) => { setBulkScope(event.target.value); setBulkPreview(null); }}>
-            <option value="selected">Selected products</option>
-            <option value="filtered">Every product in this filter</option>
-          </select>
-          <select value={bulkTarget} onChange={(event) => { setBulkTarget(event.target.value); setBulkPreview(null); }}>
-            <option value="row">This store listing</option>
-            <option value="other">Other store only</option>
-            <option value="both">Both stores</option>
-          </select>
-          <select value={bulkMode} onChange={(event) => { setBulkMode(event.target.value); setBulkPreview(null); }}>
-            <option value="set">Set price</option>
-            <option value="increase">Raise price</option>
-            <option value="decrease">Lower price</option>
-          </select>
+          <DropDown
+            ariaLabel="Price change scope"
+            value={bulkScope}
+            onChange={(value) => { setBulkScope(value); setBulkPreview(null); }}
+            options={[
+              { value: 'selected', label: 'Selected products' },
+              { value: 'filtered', label: 'Every product in this filter' },
+            ]}
+          />
+          <DropDown
+            ariaLabel="Price change target"
+            value={bulkTarget}
+            onChange={(value) => { setBulkTarget(value); setBulkPreview(null); }}
+            options={[
+              { value: 'row', label: 'This store listing' },
+              { value: 'other', label: 'Other store only' },
+              { value: 'both', label: 'Both stores' },
+            ]}
+          />
+          <DropDown
+            ariaLabel="Price change mode"
+            value={bulkMode}
+            onChange={(value) => { setBulkMode(value); setBulkPreview(null); }}
+            options={[
+              { value: 'set', label: 'Set price' },
+              { value: 'increase', label: 'Raise price' },
+              { value: 'decrease', label: 'Lower price' },
+            ]}
+          />
           {bulkMode !== 'set' ? (
-            <select value={bulkUnit} onChange={(event) => { setBulkUnit(event.target.value); setBulkPreview(null); }}>
-              <option value="amount">By AED</option>
-              <option value="percent">By percent</option>
-            </select>
+            <DropDown
+              ariaLabel="Price change unit"
+              value={bulkUnit}
+              onChange={(value) => { setBulkUnit(value); setBulkPreview(null); }}
+              options={[
+                { value: 'amount', label: 'By AED' },
+                { value: 'percent', label: 'By percent' },
+              ]}
+            />
           ) : null}
           <input
             type="number"
@@ -627,15 +698,18 @@ export default function ProductsPage() {
                         )}
                       </td>
                       <td>
-                        {!product.otherStore && product.sku ? (
-                          <button className="btn tiny send" type="button" disabled={sendingKey === key} onClick={() => askToSend(product)}>
-                            Send to {other.name}
+                        <div className="row-actions">
+                          <button className="btn tiny" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>
+                            {product.otherStore ? 'Edit both stores' : 'Edit product'}
                           </button>
-                        ) : !product.sku ? (
-                          <small>Add a SKU to send it</small>
-                        ) : (
-                          <span className="muted">On both</span>
-                        )}
+                          {!product.otherStore && product.sku ? (
+                            <button className="btn tiny send" type="button" disabled={sendingKey === key} onClick={() => askToSend(product)}>
+                              Send to {other.name}
+                            </button>
+                          ) : !product.sku ? (
+                            <small>Add a SKU to send it</small>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -652,6 +726,21 @@ export default function ProductsPage() {
           <button className="btn" type="button" disabled={page >= (data?.totalPages || 1)} onClick={() => setPage((value) => value + 1)}>Next</button>
         </div>
       </div>
+
+      {editListings ? (
+        <ProductEditPanel
+          listings={editListings}
+          onClose={() => {
+            setEditListings(null);
+            setReloadKey((value) => value + 1);
+          }}
+          onSaved={(message) => {
+            setNotice(message);
+            setEditListings(null);
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
 
       {pending && pendingOther ? (
         <SendPriceModal

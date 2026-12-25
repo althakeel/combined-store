@@ -46,7 +46,7 @@ export default function OrdersPage() {
 
   async function openOrder(order) {
     const response = await fetch(`/api/orders?storeId=${order.storeId}&orderId=${order.id}`);
-    const payload = await response.json();
+    const payload = await response.json().catch(() => ({}));
     setSelected(payload.order || order);
   }
 
@@ -117,24 +117,66 @@ export default function OrdersPage() {
       </div>
       {selected ? (
         <div className="drawer" onClick={() => setSelected(null)}>
-          <div className="panel" onClick={(event) => event.stopPropagation()}>
-            <h2>{selected.storeName} #{selected.orderNumber}</h2>
-            <p>{selected.customer} · {selected.phone}<br />{selected.email}<br />{selected.city}</p>
-            <p><span className={`status ${statusClass(selected.status)}`}>{selected.status}</span> · {selected.paymentMethod} · {money(selected.total)}</p>
-            <p className="muted">{when(selected.createdAt)}</p>
-            <table>
-              <thead><tr><th>Item</th><th>SKU</th><th>Qty</th><th>Price</th></tr></thead>
-              <tbody>
-                {(selected.items || []).map((item, index) => (
-                  <tr key={`${item.sku}-${index}`}>
-                    <td>{item.name}</td>
-                    <td>{item.sku || '—'}</td>
-                    <td>{item.quantity}</td>
-                    <td>{money(item.price)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="panel order-panel" onClick={(event) => event.stopPropagation()}>
+            <div className="order-head">
+              <div>
+                <p className="send-kicker">{selected.storeName}</p>
+                <h2>Order #{selected.orderNumber}</h2>
+                <p className="muted">{when(selected.createdAt)}</p>
+              </div>
+              <span className={`status ${statusClass(selected.status)}`}>{selected.status}</span>
+            </div>
+
+            <div className="order-grid">
+              <div>
+                <span>Customer</span>
+                <b>{selected.customer}</b>
+                <small>{selected.phone}{selected.alternatePhone ? ` · ${selected.alternatePhone}` : ''}</small>
+                <small>{selected.email || 'No email'}</small>
+              </div>
+              <div>
+                <span>Payment</span>
+                <b>{selected.paymentMethod || '—'}</b>
+                <small className={selected.isPaid ? 'good' : 'bad'}>{selected.isPaid ? 'Paid' : (selected.paymentStatus || 'Unpaid')}</small>
+              </div>
+              <div>
+                <span>Delivery</span>
+                <b>{selected.customerPickup ? 'Customer pickup' : (selected.shippingMethod || 'Delivery')}</b>
+                <small>{selected.trackingId || selected.courier || 'No tracking yet'}</small>
+              </div>
+            </div>
+
+            <div className="order-address">
+              <span>Address</span>
+              <p>{selected.addressLine || selected.city || 'No address saved'}</p>
+            </div>
+
+            <div className="order-items">
+              {(selected.items || []).map((item, index) => (
+                <article key={`${item.sku}-${index}`} className="order-item">
+                  {item.image ? <img src={item.image} alt="" /> : <div className="order-photo empty" />}
+                  <div>
+                    {item.productUrl ? <a href={item.productUrl} target="_blank" rel="noreferrer">{item.name}</a> : <b>{item.name}</b>}
+                    <small>{[item.brand, item.sku || 'No SKU', item.variant].filter(Boolean).join(' · ')}</small>
+                    {item.lineStatus ? <small>Line status: {item.lineStatus}{item.lineStatusNote ? ` · ${item.lineStatusNote}` : ''}</small> : null}
+                  </div>
+                  <div className="order-item-price">
+                    <b>{money(item.lineTotal || item.price)}</b>
+                    <small>{item.quantity} × {money(item.price)}</small>
+                  </div>
+                </article>
+              ))}
+              {!selected.items?.length ? <p className="muted">No products on this order.</p> : null}
+            </div>
+
+            <div className="order-totals">
+              <div><span>Items</span><b>{selected.itemCount || 0}</b></div>
+              <div><span>Shipping</span><b>{money(selected.shippingFee)}</b></div>
+              <div><span>COD fee</span><b>{money(selected.codFee)}</b></div>
+              {selected.walletDiscount ? <div><span>Wallet</span><b>−{money(selected.walletDiscount)}</b></div> : null}
+              <div><span>Total</span><b>{money(selected.total)}</b></div>
+            </div>
+
             <p><a href={selected.dashboardUrl} target="_blank" rel="noreferrer">Open store orders dashboard</a></p>
             <button className="btn" onClick={() => setSelected(null)}>Close</button>
           </div>

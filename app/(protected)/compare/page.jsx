@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Shell from '@/components/Shell';
 import FilterChips from '@/components/FilterChips';
 import SendPriceModal from '@/components/SendPriceModal';
+import ProductEditPanel from '@/components/ProductEditPanel';
+import DropDown from '@/components/DropDown';
 import { money } from '@/lib/format';
 import { DEFAULT_COPY_OPTIONS, otherStoreId } from '@/lib/copyOptions';
 import { previewSend, sendInBatches } from '@/lib/sendClient';
@@ -25,18 +27,6 @@ function sendItemFromRow(row) {
   };
 }
 
-const EMPTY_FORM = {
-  name: '',
-  brand: '',
-  price: '',
-  compareAt: '',
-  stockQuantity: '',
-  published: true,
-  inStock: true,
-  shortDescription: '',
-  description: '',
-};
-
 export default function ComparePage() {
   const [q, setQ] = useState('');
   const [search, setSearch] = useState('');
@@ -48,9 +38,7 @@ export default function ComparePage() {
   const [forceRefresh, setForceRefresh] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [editor, setEditor] = useState(null);
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
+  const [editListings, setEditListings] = useState(null);
   const [copyingSku, setCopyingSku] = useState('');
   const [pending, setPending] = useState(null);
   const [bulkSend, setBulkSend] = useState(null);
@@ -100,62 +88,14 @@ export default function ComparePage() {
   const stats = data?.stats;
   const rows = data?.rows || [];
 
-  const editorTitle = useMemo(() => {
-    if (!editor) return '';
-    return `${editor.storeName} · ${editor.sku || editor.name}`;
-  }, [editor]);
-
-  async function openEditor(storeId, productId) {
+  function openEditor(row) {
+    const listings = [];
+    if (row.store1920?.id) listings.push({ storeId: 'store1920', productId: row.store1920.id });
+    if (row.hamody?.id) listings.push({ storeId: 'hamody', productId: row.hamody.id });
+    if (!listings.length) return;
     setError('');
     setNotice('');
-    const response = await fetch(`/api/product?store=${storeId}&id=${productId}`);
-    if (response.status === 401) {
-      window.location.href = '/login';
-      return;
-    }
-    const payload = await response.json();
-    if (!response.ok) {
-      setError(payload.error || 'Could not open product');
-      return;
-    }
-    setEditor(payload);
-    setForm({
-      name: payload.name || '',
-      brand: payload.brand || '',
-      price: String(payload.price ?? ''),
-      compareAt: String(payload.compareAt ?? ''),
-      stockQuantity: String(payload.stockQuantity ?? ''),
-      published: Boolean(payload.published),
-      inStock: Boolean(payload.inStock),
-      shortDescription: payload.shortDescription || '',
-      description: payload.description || '',
-    });
-  }
-
-  async function saveEditor(event) {
-    event.preventDefault();
-    if (!editor) return;
-    setSaving(true);
-    setError('');
-    const response = await fetch('/api/product/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        storeId: editor.storeId,
-        productId: editor.id,
-        ...form,
-      }),
-    });
-    const payload = await response.json().catch(() => ({}));
-    setSaving(false);
-    if (!response.ok) {
-      setError(payload.error || 'Could not save product');
-      return;
-    }
-    setNotice(`Saved ${payload.product?.name || 'product'} on ${editor.storeName}.`);
-    setEditor(null);
-    setForceRefresh(true);
-    setReloadKey((value) => value + 1);
+    setEditListings(listings);
   }
 
   function copyRow(row) {
@@ -324,10 +264,15 @@ export default function ComparePage() {
         <div className="send-bar-row">
           <label>
             From
-            <select value={sendFromStore} onChange={(event) => setSendFromStore(event.target.value)}>
-              <option value="store1920">Store1920</option>
-              <option value="hamody">Hamody</option>
-            </select>
+            <DropDown
+              ariaLabel="Send from store"
+              value={sendFromStore}
+              onChange={setSendFromStore}
+              options={[
+                { value: 'store1920', label: 'Store1920' },
+                { value: 'hamody', label: 'Hamody' },
+              ]}
+            />
           </label>
           <span>to {STORE_NAMES[otherStoreId(sendFromStore)]}</span>
           <button className="btn send" type="button" onClick={openBulkSend}>Send selected to other store</button>
@@ -397,8 +342,9 @@ export default function ComparePage() {
                 </td>
                 <td>
                   <div className="row-actions">
-                    {row.store1920 ? <button className="btn tiny" type="button" onClick={() => openEditor('store1920', row.store1920.id)}>Edit Store1920</button> : null}
-                    {row.hamody ? <button className="btn tiny" type="button" onClick={() => openEditor('hamody', row.hamody.id)}>Edit Hamody</button> : null}
+                    <button className="btn tiny" type="button" onClick={() => openEditor(row)}>
+                      {row.store1920 && row.hamody ? 'Edit both stores' : 'Edit product'}
+                    </button>
                     {row.onlyStore1920 || row.onlyHamody ? (
                       <button className="btn tiny send" type="button" disabled={copyingSku === row.sku} onClick={() => copyRow(row)}>
                         {copyingSku === row.sku ? 'Sending…' : row.onlyStore1920 ? 'Send to Hamody' : 'Send to Store1920'}
@@ -419,29 +365,17 @@ export default function ComparePage() {
         <button className="btn" disabled={page >= (data?.totalPages || 1)} onClick={() => setPage((value) => value + 1)}>Next</button>
       </div>
 
-      {editor ? (
-        <div className="drawer" onClick={() => setEditor(null)}>
-          <form className="panel edit-panel" onClick={(event) => event.stopPropagation()} onSubmit={saveEditor}>
-            <h2>Edit product</h2>
-            <p className="muted">{editorTitle}</p>
-            <label>Name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-            <label>Brand<input value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value })} /></label>
-            <div className="mini-grid">
-              <label>Price<input type="number" step="0.01" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
-              <label>Compare at<input type="number" step="0.01" value={form.compareAt} onChange={(event) => setForm({ ...form, compareAt: event.target.value })} /></label>
-            </div>
-            <div className="mini-grid">
-              <label>Stock<input type="number" value={form.stockQuantity} onChange={(event) => setForm({ ...form, stockQuantity: event.target.value })} /></label>
-              <label className="check"><input type="checkbox" checked={form.published} onChange={(event) => setForm({ ...form, published: event.target.checked })} /> Published</label>
-            </div>
-            <label>Short description<textarea rows="3" value={form.shortDescription} onChange={(event) => setForm({ ...form, shortDescription: event.target.value })} /></label>
-            <label>Details<textarea rows="7" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
-            <div className="row-actions">
-              <button className="btn" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
-              <button className="btn ghost" type="button" onClick={() => setEditor(null)}>Cancel</button>
-            </div>
-          </form>
-        </div>
+      {editListings ? (
+        <ProductEditPanel
+          listings={editListings}
+          onClose={() => setEditListings(null)}
+          onSaved={(message) => {
+            setNotice(message);
+            setEditListings(null);
+            setForceRefresh(true);
+            setReloadKey((value) => value + 1);
+          }}
+        />
       ) : null}
 
       {pending ? (

@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticated, unauthorized } from '@/lib/auth';
 import { getOrderDetail, getOrders } from '@/lib/queries';
+import { syncStore1920OrdersToHamody } from '@/lib/crossStoreStock';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request) {
   if (!(await isAuthenticated())) return unauthorized();
+  try {
+    await syncStore1920OrdersToHamody();
+  } catch (error) {
+    console.error('Cross-store stock sync failed', error);
+  }
   const params = new URL(request.url).searchParams;
   const storeId = params.get('storeId');
   const orderId = params.get('orderId');
