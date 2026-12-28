@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Shell from '@/components/Shell';
+import { useCanEdit } from '@/components/Access';
+import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import FilterChips from '@/components/FilterChips';
 import DropDown from '@/components/DropDown';
 import { money, when } from '@/lib/format';
@@ -256,6 +258,7 @@ function History({ store, version }) {
 }
 
 export default function ProductCostPage() {
+  const editable = useCanEdit();
   const [store, setStore] = useState('all');
   const [filter, setFilter] = useState('all');
   const [brand, setBrand] = useState('');
@@ -282,8 +285,10 @@ export default function ProductCostPage() {
     return () => clearTimeout(timer);
   }, [q]);
 
+  const { progress, load: loadWithProgress, fail: failProgress } = useLoadProgress();
+
   useEffect(() => {
-    let ignore = false;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
     const params = new URLSearchParams({ store, filter, brand, supplier, q: search, page: String(page) });
@@ -291,12 +296,16 @@ export default function ProductCostPage() {
       params.set('refresh', '1');
       force.current = false;
     }
-    api(`/api/product-cost?${params}`)
-      .then((payload) => { if (!ignore) setData(payload); })
-      .catch((err) => { if (!ignore) setError(err.message); })
-      .finally(() => { if (!ignore) setLoading(false); });
-    return () => { ignore = true; };
-  }, [store, filter, brand, supplier, search, page, version]);
+    loadWithProgress(`/api/product-cost?${params}`, controller.signal)
+      .then((payload) => { if (!controller.signal.aborted && payload) setData(payload); })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        failProgress();
+        setError(err.message);
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [store, filter, brand, supplier, search, page, version, loadWithProgress, failProgress]);
 
   const change = (setter) => (value) => {
     setter(value);
@@ -338,6 +347,7 @@ export default function ProductCostPage() {
 
   return (
     <Shell title="Product cost" subtitle="Set what each product costs you. Reports use this to work out profit.">
+      <LoadProgress progress={progress} />
       <div className="stats report-stats">
         <div className="stat blue"><span>Store listings</span><b>{stats?.products ?? '—'}</b></div>
         <div className="stat teal"><span>With cost</span><b>{stats?.withCost ?? '—'}</b></div>
@@ -373,7 +383,7 @@ export default function ProductCostPage() {
       </div>
 
       <div className="bulk-bar courier-bulk">
-        <button className="btn" type="button" onClick={() => setBulkOpen((v) => !v)}>{bulkOpen ? 'Hide bulk update' : 'Bulk update by SKU'}</button>
+        {editable ? <button className="btn" type="button" onClick={() => setBulkOpen((v) => !v)}>{bulkOpen ? 'Hide bulk update' : 'Bulk update by SKU'}</button> : null}
         <button className="btn ghost" type="button" onClick={() => setHistoryOpen((v) => !v)}>{historyOpen ? 'Hide history' : 'Cost history'}</button>
         <button className="btn ghost" type="button" disabled={loading} onClick={() => { force.current = true; setVersion((v) => v + 1); }}>Refresh</button>
         {selected.size ? (
@@ -390,25 +400,23 @@ export default function ProductCostPage() {
       {(data?.errors || []).map((item) => <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>)}
       {bulkOpen ? <BulkPanel store={store} onSaved={saved} /> : null}
       {historyOpen ? <History store={store} version={version} /> : null}
-      {loading && data ? <div className="loading slim">Updating…</div> : null}
-
-      <div className="table-wrap report-table">
-        {!data ? <div className="loading">Loading product costs…</div> : !rows.length ? <div className="loading">No products match these filters.</div> : (
+      <div className="table-wrap report-table" hidden={!data && loading}>
+        {!data ? (loading ? null : <div className="loading">Product costs could not be loaded.</div>) : !rows.length ? <div className="loading">No products match these filters.</div> : (
           <table>
             <thead>
               <tr>
-                <th className="check-cell"><input type="checkbox" aria-label="Select all products on this page" checked={allOnPage} onChange={(e) => togglePage(e.target.checked)} /></th>
+                {editable ? <th className="check-cell"><input type="checkbox" aria-label="Select all products on this page" checked={allOnPage} onChange={(e) => togglePage(e.target.checked)} /></th> : null}
                 <th>Product</th>
                 <th>SKU</th>
                 <th>Supplier</th>
                 {shown.map((id) => <th key={id}><span className={`pill ${id}`}>{NAMES[id]}</span></th>)}
-                <th />
+                {editable ? <th /> : null}
               </tr>
             </thead>
             <tbody>
               {rows.map((row) => (
                 <tr key={row.key}>
-                  <td className="check-cell"><input type="checkbox" aria-label={`Select ${row.sku || row.name}`} checked={selected.has(row.key)} onChange={() => toggle(row)} /></td>
+                  {editable ? <td className="check-cell"><input type="checkbox" aria-label={`Select ${row.sku || row.name}`} checked={selected.has(row.key)} onChange={() => toggle(row)} /></td> : null}
                   <td>
                     <div className="cost-product">
                       {row.image ? <img className="thumb" src={row.image} alt="" loading="lazy" /> : <span className="thumb" />}
@@ -418,14 +426,14 @@ export default function ProductCostPage() {
                   <td>{row.sku || '—'}</td>
                   <td>{row.suppliers.join(', ') || <span className="muted">—</span>}</td>
                   {shown.map((id) => <td key={id}><CostCell side={row[id]} /></td>)}
-                  <td><button className="btn tiny" type="button" onClick={() => setEditing([row])}>Edit cost</button></td>
+                  {editable ? <td><button className="btn tiny" type="button" onClick={() => setEditing([row])}>Edit cost</button></td> : null}
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </div>
-      <div className="pager">
+      <div className="pager" hidden={!data}>
         <button className="btn" type="button" disabled={!data || data.page <= 1 || loading} onClick={() => setPage(data.page - 1)}>Previous</button>
         <span>Page {data?.page || 1} of {data?.totalPages || 1} · {data?.total || 0} products</span>
         <button className="btn" type="button" disabled={!data || data.page >= data.totalPages || loading} onClick={() => setPage(data.page + 1)}>Next</button>

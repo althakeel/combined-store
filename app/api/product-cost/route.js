@@ -1,23 +1,26 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
+import { COST_STEPS, progressResponse } from '@/lib/loadProgress';
 import { getCostHistory, getProductCosts, readCostSheet, saveProductCosts } from '@/lib/productCost';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 export async function GET(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('cost');
+  if (denied) return denied;
   const params = Object.fromEntries(new URL(request.url).searchParams);
   try {
     if (params.view === 'history') return NextResponse.json(await getCostHistory(params));
-    return NextResponse.json(await getProductCosts({ ...params, refresh: params.refresh === '1' }));
+    return await progressResponse(request, COST_STEPS, (onProgress) => getProductCosts({ ...params, refresh: params.refresh === '1', onProgress }));
   } catch (error) {
     return NextResponse.json({ error: error?.message || 'Could not load product costs' }, { status: 500 });
   }
 }
 
 export async function POST(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('cost', 'edit');
+  if (denied) return denied;
   try {
     if ((request.headers.get('content-type') || '').includes('multipart/form-data')) {
       const form = await request.formData();

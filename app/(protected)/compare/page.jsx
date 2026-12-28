@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import StockSync, { useStockSync } from '@/components/StockSync';
 import Shell from '@/components/Shell';
 import FilterChips from '@/components/FilterChips';
 import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
-import DeleteProductModal from '@/components/DeleteProductModal';
+import { useCanEdit } from '@/components/Access';
 import MatchPriceModal from '@/components/MatchPriceModal';
 import DropDown from '@/components/DropDown';
+import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import { money } from '@/lib/format';
 import { DEFAULT_COPY_OPTIONS, otherStoreId } from '@/lib/copyOptions';
 import { previewSend, sendInBatches } from '@/lib/sendClient';
@@ -30,6 +32,7 @@ function sendItemFromRow(row) {
 }
 
 export default function ComparePage() {
+  const editable = useCanEdit();
   const [q, setQ] = useState('');
   const [search, setSearch] = useState('');
   const [match, setMatch] = useState('all');
@@ -37,12 +40,12 @@ export default function ComparePage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
-  const [forceRefresh, setForceRefresh] = useState(false);
+  const forceRefresh = useRef(false);
+  const setForceRefresh = (value) => { forceRefresh.current = value; };
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [editListings, setEditListings] = useState(null);
   const [addingProduct, setAddingProduct] = useState(false);
-  const [deleteRow, setDeleteRow] = useState(null);
   const [matchRow, setMatchRow] = useState(null);
   const [copyingSku, setCopyingSku] = useState('');
   const [pending, setPending] = useState(null);
@@ -61,8 +64,10 @@ export default function ComparePage() {
     return () => clearTimeout(timer);
   }, [q]);
 
+  const { progress, load: loadWithProgress, fail: failProgress } = useLoadProgress();
+
   useEffect(() => {
-    let ignore = false;
+    const controller = new AbortController();
     setLoading(true);
     const params = new URLSearchParams({
       q: search,
@@ -70,25 +75,39 @@ export default function ComparePage() {
       page: String(page),
       limit: '20',
     });
-    if (forceRefresh) params.set('refresh', '1');
-    fetch(`/api/compare?${params}`)
-      .then(async (response) => {
-        if (response.status === 401) {
-          window.location.href = '/login';
-          return null;
-        }
-        return response.json();
-      })
+    if (forceRefresh.current) params.set('refresh', '1');
+    loadWithProgress(`/api/compare?${params}`, controller.signal)
       .then((payload) => {
-        if (ignore || !payload) return;
+        if (controller.signal.aborted || !payload) return;
+        forceRefresh.current = false;
         setData(payload);
-        setForceRefresh(false);
+        setError((current) => (current === 'Could not load the compare list' ? '' : current));
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        failProgress();
+        setError('Could not load the compare list');
       })
       .finally(() => {
-        if (!ignore) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { ignore = true; };
-  }, [search, match, page, reloadKey, forceRefresh]);
+    return () => controller.abort();
+  }, [search, match, page, reloadKey, loadWithProgress, failProgress]);
+
+  const liveQuery = new URLSearchParams({ q: search, match, page: String(page), limit: '20', live: '1' }).toString();
+  const liveRef = useRef(liveQuery);
+  liveRef.current = liveQuery;
+  const stockSync = useStockSync(async () => {
+    const query = liveRef.current;
+    try {
+      const response = await fetch(`/api/compare?${query}`, { cache: 'no-store' });
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (liveRef.current === query) setData(payload);
+    } catch {
+      // The next stock change refreshes again.
+    }
+  }, loading || Boolean(editListings || addingProduct || matchRow || pending || bulkSend));
 
   const stats = data?.stats;
   const rows = data?.rows || [];
@@ -245,7 +264,8 @@ export default function ComparePage() {
   }
 
   return (
-    <Shell title="Compare products" subtitle="Match by SKU, edit price and details, and send a missing product to the other store in one click.">
+    <Shell title="Compare products" subtitle="Match by SKU, edit price and details, and send a missing product to the other store in one click." actions={<StockSync status={stockSync} />}>
+      <LoadProgress progress={progress} />
       <div className="stats stats-5">
         <div className="stat teal"><span>Same SKU on both</span><b>{stats?.both ?? '—'}</b></div>
         <div className="stat violet"><span>Price different</span><b>{stats?.priceMismatch ?? '—'}</b></div>
@@ -281,7 +301,7 @@ export default function ComparePage() {
           />
         ) : null}
         <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search SKU or product name" />
-        <div className="send-bar-row">
+        {editable ? <div className="send-bar-row">
           <label>
             From
             <DropDown
@@ -305,15 +325,15 @@ export default function ComparePage() {
           <button className="btn add" type="button" onClick={() => { setError(''); setNotice(''); setAddingProduct(true); }}>
             Add product
           </button>
-        </div>
+        </div> : null}
       </div>
       {notice ? <p className="ok-note">{notice}</p> : null}
       {error ? <p className="error">{error}</p> : null}
       {(data?.errors || []).map((item) => (
         <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>
       ))}
-      <div className="table-wrap">
-        {!data && loading ? <div className="loading">Comparing Store1920 and Hamody catalogs… first load can take a little while, then it stays fast.</div> : (
+      <div className="table-wrap" hidden={!data && loading}>
+        {!data && loading ? null : (
         <table>
           <thead>
             <tr>
@@ -330,7 +350,7 @@ export default function ComparePage() {
             {rows.map((row) => (
               <tr key={row.sku}>
                 <td>
-                  {row.onlyStore1920 || row.onlyHamody ? (
+                  {editable && (row.onlyStore1920 || row.onlyHamody) ? (
                     <input type="checkbox" checked={Boolean(selected[row.sku])} onChange={() => toggleRow(row.sku)} />
                   ) : null}
                 </td>
@@ -365,18 +385,15 @@ export default function ComparePage() {
                 </td>
                 <td>
                   <div className="row-actions">
-                    <button className="btn tiny" type="button" onClick={() => openEditor(row)}>
-                      {row.store1920 && row.hamody ? 'Edit both stores' : 'Edit product'}
+                    <button className={`btn tiny${editable ? '' : ' ghost'}`} type="button" onClick={() => openEditor(row)}>
+                      {!editable ? 'View product' : row.store1920 && row.hamody ? 'Edit both stores' : 'Edit product'}
                     </button>
-                    {row.both && row.priceMismatch ? (
-                      <button className="btn tiny" type="button" onClick={() => { setError(''); setNotice(''); setMatchRow(row); }}>
+                    {editable && row.both && row.priceMismatch ? (
+                      <button className="btn tiny ghost" type="button" onClick={() => { setError(''); setNotice(''); setMatchRow(row); }}>
                         Make same price
                       </button>
                     ) : null}
-                    <button className="btn tiny danger" type="button" onClick={() => { setError(''); setNotice(''); setDeleteRow(row); }}>
-                      Delete
-                    </button>
-                    {row.onlyStore1920 || row.onlyHamody ? (
+                    {editable && (row.onlyStore1920 || row.onlyHamody) ? (
                       <button className="btn tiny send" type="button" disabled={copyingSku === row.sku} onClick={() => copyRow(row)}>
                         {copyingSku === row.sku ? 'Sending…' : row.onlyStore1920 ? 'Send to Hamody' : 'Send to Store1920'}
                       </button>
@@ -388,9 +405,8 @@ export default function ComparePage() {
           </tbody>
         </table>
         )}
-        {data && loading ? <div className="loading slim">Updating compare list…</div> : null}
       </div>
-      <div className="pager">
+      <div className="pager" hidden={!data}>
         <button className="btn" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
         <span>Page {data?.page || 1} of {data?.totalPages || 1} · {data?.total || 0} SKUs</span>
         <button className="btn" disabled={page >= (data?.totalPages || 1)} onClick={() => setPage((value) => value + 1)}>Next</button>
@@ -434,23 +450,6 @@ export default function ComparePage() {
             setNotice(message);
             if (payload?.errors?.length) setError(`${payload.errors.length} prices could not be matched.`);
             setMatchRow(null);
-            setForceRefresh(true);
-            setReloadKey((value) => value + 1);
-          }}
-        />
-      ) : null}
-
-      {deleteRow ? (
-        <DeleteProductModal
-          product={{ name: deleteRow.name, sku: deleteRow.sku }}
-          listings={[
-            deleteRow.store1920?.id ? { storeId: 'store1920', productId: deleteRow.store1920.id } : null,
-            deleteRow.hamody?.id ? { storeId: 'hamody', productId: deleteRow.hamody.id } : null,
-          ].filter(Boolean)}
-          onClose={() => setDeleteRow(null)}
-          onDeleted={(message) => {
-            setNotice(message);
-            setDeleteRow(null);
             setForceRefresh(true);
             setReloadKey((value) => value + 1);
           }}

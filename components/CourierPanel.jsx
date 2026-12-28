@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import DropDown from '@/components/DropDown';
+import { useCanEdit } from '@/components/Access';
 import { money, when } from '@/lib/format';
+import { dubaiInput, manifestBatches, presetRange } from '@/lib/manifestRange';
 
 export const COURIERS = {
   nextdrop: { name: 'Next Drop', detail: 'Creates the airway bill right away.' },
@@ -75,6 +77,55 @@ export async function fetchAirwayBill(storeId, orderIds) {
   return { url: URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })), name };
 }
 
+export async function fetchAirwayBills(orders) {
+  if (orders.length === 1) {
+    const order = orders[0];
+    const file = await fetchAirwayBill(order.storeId, [order.id]);
+    return { ...file, count: 1, missing: [], title: `Order #${order.orderNumber}${order.shipment?.awb ? ` · ${order.shipment.awb}` : ''}` };
+  }
+  const response = await fetch('/api/orders/courier', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'labels', orders: orders.map((order) => ({ storeId: order.storeId, orderId: order.id })), confirm: true }),
+  });
+  if (response.status === 401) {
+    window.location.href = '/login';
+    throw new Error('Please sign in again.');
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(errorText(payload, 'Could not load the airway bills'));
+  }
+  const blob = await response.blob();
+  const name = String(response.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'airway-bills.pdf';
+  const count = Number(response.headers.get('x-labels-included')) || orders.length;
+  let missing = [];
+  try {
+    missing = JSON.parse(decodeURIComponent(response.headers.get('x-labels-missing') || '[]')).map((item) => {
+      const order = orders.find((row) => row.storeId === item.storeId && row.id === item.orderId);
+      return `#${order?.orderNumber || item.orderId}: ${item.error}`;
+    });
+  } catch {
+    missing = [];
+  }
+  return { url: URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })), name, count, missing, title: `${count} airway bill${count === 1 ? '' : 's'} in one PDF` };
+}
+
+export function downloadBill(bill) {
+  const link = document.createElement('a');
+  link.href = bill.url;
+  link.download = bill.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+export async function reloadOrder(order) {
+  const response = await fetch(`/api/orders/courier?storeId=${order.storeId}&orderId=${order.id}`).catch(() => null);
+  const payload = response?.ok ? await response.json().catch(() => ({})) : {};
+  return payload.order || null;
+}
+
 function Modal({ title, kicker, onClose, busy, wide, children }) {
   return createPortal(
     <div className="send-overlay courier-overlay" onClick={() => { if (!busy) onClose(); }}>
@@ -88,13 +139,14 @@ function Modal({ title, kicker, onClose, busy, wide, children }) {
   );
 }
 
-export function AirwayBillModal({ bill, onClose }) {
+export function AirwayBillModal({ bill, onClose, keepUrl = false }) {
   const close = () => {
     onClose();
-    setTimeout(() => URL.revokeObjectURL(bill.url), 1000);
+    if (!keepUrl) setTimeout(() => URL.revokeObjectURL(bill.url), 1000);
   };
   return (
-    <Modal title="Airway bill" kicker={bill.title} onClose={close} wide>
+    <Modal title={bill.count > 1 ? 'Airway bills' : 'Airway bill'} kicker={bill.title} onClose={close} wide>
+      {(bill.missing || []).map((item) => <p className="error" key={item}>{item}</p>)}
       <iframe className="awb-frame" src={bill.url} title="Airway bill" />
       <div className="send-actions">
         <button className="btn ghost" type="button" onClick={close}>Close</button>
@@ -103,6 +155,230 @@ export function AirwayBillModal({ bill, onClose }) {
       </div>
     </Modal>
   );
+}
+
+const MANIFEST_LAYOUTS = [
+  { value: 'warehouse', label: 'Warehouse manifest' },
+  { value: 'pickup', label: 'Pickup manifest' },
+];
+
+export async function downloadManifest(orders, layout = 'warehouse') {
+  const response = await fetch('/api/manifest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ layout, orders: orders.map((order) => ({ storeId: order.storeId, orderId: order.id })) }),
+  });
+  if (response.status === 401) {
+    window.location.href = '/login';
+    throw new Error('Please sign in again.');
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(errorText(payload, 'Could not create the manifest'));
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const name = String(response.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'manifest.xlsx';
+  downloadBill({ url, name });
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function ManifestDownload({ orders, layout, onLayout, disabled }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  async function download() {
+    setBusy(true);
+    setNote('');
+    setError('');
+    try {
+      await downloadManifest(orders, layout);
+      setNote(`Manifest for ${orders.length} order${orders.length === 1 ? '' : 's'} downloaded.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="courier-box">
+      <h4>Manifest</h4>
+      <div className="manifest-download">
+        <DropDown ariaLabel="Manifest layout" value={layout} onChange={onLayout} options={MANIFEST_LAYOUTS} disabled={busy} />
+        <button className="btn" type="button" disabled={busy || disabled || !orders.length} onClick={download}>
+          {busy ? 'Preparing manifest…' : 'Download manifest'}
+        </button>
+      </div>
+      {note ? <p className="courier-note good-note">{note}</p> : null}
+      {error ? <p className="error">{error}</p> : null}
+    </div>
+  );
+}
+
+export function ManifestPicker({ initial = [], onClose, onOrderChange }) {
+  const [day, setDay] = useState('today');
+  const [orders, setOrders] = useState(null);
+  const [chosen, setChosen] = useState(() => new Set(initial.map((order) => `${order.storeId}-${order.id}`)));
+  const [layout, setLayout] = useState('warehouse');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState('');
+  const [search, setSearch] = useState('');
+  const [missing, setMissing] = useState([]);
+  const [bill, setBill] = useState(null);
+  const [known, setKnown] = useState(() => Object.fromEntries(initial.map((order) => [`${order.storeId}-${order.id}`, order])));
+
+  useEffect(() => {
+    let ignore = false;
+    setOrders(null);
+    setError('');
+    const range = day === 'recent' ? { from: dubaiInput(Date.now() - 7 * 86400000), to: dubaiInput(Date.now() + 60000) } : presetRange(day);
+    fetch(`/api/manifest?${new URLSearchParams({ store: 'all', ...range })}`)
+      .then(async (response) => {
+        if (response.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || 'Could not load sent orders');
+        if (ignore) return;
+        setOrders(payload.orders || []);
+        setKnown((current) => {
+          const next = { ...current };
+          for (const order of payload.orders || []) {
+            next[order.key] = { orderNumber: order.orderNumber, shipment: { provider: order.provider, awb: order.awb } };
+          }
+          return next;
+        });
+        if (payload.errors?.length) setError(payload.errors.map((item) => `${item.storeId}: ${item.error}`).join(' '));
+      })
+      .catch((err) => {
+        if (ignore) return;
+        setOrders([]);
+        setError(err.message);
+      });
+    return () => { ignore = true; };
+  }, [day]);
+
+  const batches = useMemo(() => manifestBatches(orders || []), [orders]);
+  const needle = search.trim().toLowerCase();
+  const visible = batches
+    .map((batch) => ({
+      ...batch,
+      shown: needle ? batch.orders.filter((order) => [order.orderNumber, order.awb, order.customer, order.phone].some((value) => String(value || '').toLowerCase().includes(needle))) : batch.orders,
+    }))
+    .filter((batch) => batch.shown.length);
+
+  function setMany(list, on) {
+    setNote('');
+    setChosen((current) => {
+      const next = new Set(current);
+      for (const order of list) {
+        if (on) next.add(order.key);
+        else next.delete(order.key);
+      }
+      return next;
+    });
+  }
+
+  const selected = [...chosen].map((key) => {
+    const split = key.indexOf('-');
+    return { ...known[key], storeId: key.slice(0, split), id: key.slice(split + 1) };
+  });
+
+  async function download(kind) {
+    setBusy(kind);
+    setError('');
+    setNote('');
+    setMissing([]);
+    const done = [];
+    try {
+      if (kind !== 'bills') {
+        await downloadManifest(selected, layout);
+        done.push(`Manifest for ${selected.length} order${selected.length === 1 ? '' : 's'} downloaded.`);
+      }
+      if (kind !== 'manifest') {
+        const file = await fetchAirwayBills(selected);
+        setMissing(file.missing);
+        setBill(file);
+        const waslah = selected.filter((order) => order.shipment?.provider === 'waslah');
+        if (onOrderChange && waslah.length) (await Promise.all(waslah.map(reloadOrder))).forEach((order) => order && onOrderChange(order));
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setNote(done.join(' '));
+      setBusy('');
+    }
+  }
+
+  return (
+    <Modal kicker="Manifest & airway bills" title="Choose sent orders" onClose={onClose} busy={Boolean(busy)}>
+      <div className="pickup-row">
+        {[['today', 'Sent today'], ['yesterday', 'Sent yesterday'], ['recent', 'Last 7 days']].map(([value, label]) => (
+          <button key={value} type="button" className={`pickup-chip ${day === value ? 'active' : ''}`} onClick={() => setDay(value)}>{label}</button>
+        ))}
+      </div>
+      <input className="manifest-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order number, AWB, or customer" aria-label="Search sent orders" />
+      <div className="manifest-pick-head">
+        <b>{selected.length} selected</b>
+        <button type="button" className="link-btn" disabled={!orders?.length} onClick={() => setMany(visible.flatMap((batch) => batch.shown), true)}>Select all</button>
+        <button type="button" className="link-btn" disabled={!selected.length} onClick={() => { setChosen(new Set()); setNote(''); }}>Clear</button>
+      </div>
+      <div className="manifest-pick">
+        {!orders ? <p className="muted">Loading sent orders…</p> : null}
+        {orders && !visible.length ? <p className="muted">No sent orders found.</p> : null}
+        {visible.map((batch) => {
+          const count = batch.shown.filter((order) => chosen.has(order.key)).length;
+          const all = count === batch.shown.length;
+          return (
+            <section key={batch.id}>
+              <label className="manifest-batch">
+                <input type="checkbox" checked={all} ref={(input) => { if (input) input.indeterminate = count > 0 && !all; }} onChange={(event) => setMany(batch.shown, event.target.checked)} />
+                <b>Sent {when(batch.from)}</b>
+                <span>{count}/{batch.shown.length} order{batch.shown.length === 1 ? '' : 's'}</span>
+              </label>
+              {batch.shown.map((order) => (
+                <label key={order.key} className="manifest-row">
+                  <input type="checkbox" checked={chosen.has(order.key)} onChange={(event) => setMany([order], event.target.checked)} />
+                  <b>#{order.orderNumber}</b>
+                  <span>{order.storeName} · {order.customer}</span>
+                  <small className="mono">{order.awb || 'AWB pending'}</small>
+                </label>
+              ))}
+            </section>
+          );
+        })}
+      </div>
+      {error ? <p className="error">{error}</p> : null}
+      {note ? <p className="courier-note good-note">{note}</p> : null}
+      {!bill ? missing.map((item) => <p className="error" key={item}>{item}</p>) : null}
+      <div className="manifest-pick-layout">
+        <span>Manifest layout</span>
+        <DropDown ariaLabel="Manifest layout" value={layout} onChange={setLayout} options={MANIFEST_LAYOUTS} disabled={Boolean(busy)} />
+      </div>
+      <div className="manifest-pick-actions">
+        <button className="btn" type="button" disabled={Boolean(busy) || !selected.length} onClick={() => download('manifest')}>
+          {busy === 'manifest' ? 'Preparing manifest…' : `Download manifest (${selected.length})`}
+        </button>
+        <button className="btn" type="button" disabled={Boolean(busy) || !selected.length} onClick={() => download('bills')}>
+          {busy === 'bills' ? 'Preparing airway bills…' : `Airway bills (${selected.length}) in 1 PDF`}
+        </button>
+      </div>
+      <div className="send-actions">
+        <button className="btn ghost" type="button" disabled={Boolean(busy)} onClick={onClose}>Close</button>
+        <button className="btn ghost" type="button" disabled={Boolean(busy) || !selected.length} onClick={() => download('both')}>
+          {busy === 'both' ? 'Preparing both…' : 'Manifest + airway bills'}
+        </button>
+      </div>
+      {bill ? <AirwayBillModal bill={bill} onClose={() => setBill(null)} /> : null}
+    </Modal>
+  );
+}
+
+function billReady(order) {
+  const shipment = order?.shipment;
+  if (!shipment?.labelReady) return false;
+  return shipment.provider !== 'waslah' || shipment.pickupRequested || Boolean(shipment.awb);
 }
 
 export function ShipModal({ orders, courier: initial = '', reship = false, onClose, onDone }) {
@@ -115,6 +391,17 @@ export function ShipModal({ orders, courier: initial = '', reship = false, onClo
   const [progress, setProgress] = useState('');
   const [failures, setFailures] = useState([]);
   const [finished, setFinished] = useState(false);
+  const [sentOrders, setSentOrders] = useState([]);
+  const [autoChoice, setAutoDownload] = useState(null);
+  const autoDownload = autoChoice ?? (courier !== 'waslah' && orders.length > 1);
+  const [bill, setBill] = useState(null);
+  const [billBusy, setBillBusy] = useState(false);
+  const [billError, setBillError] = useState('');
+  const [viewBill, setViewBill] = useState(false);
+  const [pickupOpen, setPickupOpen] = useState(false);
+  const [autoManifest, setAutoManifest] = useState(false);
+  const [layout, setLayout] = useState('warehouse');
+  const [manifestNote, setManifestNote] = useState('');
   const [single] = useState(() => (orders.length === 1 ? orders[0] : null));
   const { config, error: configError } = useCourierConfig(orders[0].storeId);
 
@@ -131,16 +418,82 @@ export function ShipModal({ orders, courier: initial = '', reship = false, onClo
     return () => { ignore = true; };
   }, [single, courier, reship]);
 
+  function closeDone() {
+    if (bill) setTimeout(() => URL.revokeObjectURL(bill.url), 1000);
+    onClose();
+  }
+
+  function replaceSent(next) {
+    if (!next) return;
+    setSentOrders((current) => current.map((order) => (order.storeId === next.storeId && order.id === next.id
+      ? { ...next, shipment: { ...next.shipment, pickupRequested: Boolean(next.shipment?.pickupRequested || order.shipment?.pickupRequested) } }
+      : order)));
+    onDone(next);
+  }
+
+  async function loadBills(list, download = true) {
+    const ready = list.filter(billReady);
+    if (!ready.length) {
+      setBillError('No airway bills are ready yet. Schedule a pickup and try again.');
+      return;
+    }
+    setBillBusy(true);
+    setBillError('');
+    try {
+      const file = await fetchAirwayBills(ready);
+      setBill((current) => {
+        if (current) URL.revokeObjectURL(current.url);
+        return file;
+      });
+      if (download) downloadBill(file);
+      const waslah = ready.filter((order) => order.shipment.provider === 'waslah');
+      (await Promise.all(waslah.map(reloadOrder))).forEach(replaceSent);
+    } catch (err) {
+      setBillError(err.message);
+    } finally {
+      setBillBusy(false);
+    }
+  }
+
+  async function schedulePickups(pickup) {
+    setBusy(true);
+    const failed = [];
+    const next = [];
+    for (const [index, order] of sentOrders.entries()) {
+      setProgress(`Scheduling ${index + 1} of ${sentOrders.length}…`);
+      if (!order.shipment?.canPickup || order.shipment.pickupRequested) {
+        next.push(order);
+        continue;
+      }
+      try {
+        const payload = await courierAction(order, { action: 'pickup', pickup, confirm: true });
+        const updated = payload.order || order;
+        next.push({ ...updated, shipment: { ...updated.shipment, pickupRequested: true } });
+        onDone(payload.order, payload.message);
+      } catch (err) {
+        next.push(order);
+        failed.push(`#${order.orderNumber}: ${err.message}`);
+      }
+    }
+    setSentOrders(next);
+    setBusy(false);
+    setProgress('');
+    setFailures((current) => [...current, ...failed]);
+    if (!failed.length) setPickupOpen(false);
+    setBill(null);
+    if (autoDownload && next.some(billReady)) await loadBills(next);
+  }
+
   async function send() {
     setBusy(true);
     setError('');
     const failed = [];
-    let sent = 0;
+    const done = [];
     for (const [index, order] of orders.entries()) {
       setProgress(`Sending ${index + 1} of ${orders.length}…`);
       try {
         const payload = await courierAction(order, { action: 'ship', courier, reship, confirm: true });
-        sent += 1;
+        done.push(payload.order || order);
         onDone(payload.order, payload.message);
       } catch (err) {
         failed.push(`#${order.orderNumber}: ${err.message}`);
@@ -148,18 +501,61 @@ export function ShipModal({ orders, courier: initial = '', reship = false, onClo
     }
     setBusy(false);
     setProgress('');
-    if (!failed.length) {
-      onClose();
-      return;
-    }
     setFailures(failed);
-    if (!single) {
-      setFinished(true);
-      setError(`${sent} sent, ${failed.length} failed.`);
+    if (single && failed.length) return;
+    setSentOrders(done);
+    setFinished(true);
+    if (failed.length) setError(`${done.length} sent, ${failed.length} failed.`);
+    if (!done.length) return;
+    if (autoManifest) {
+      downloadManifest(done, layout)
+        .then(() => setManifestNote(`Manifest for ${done.length} order${done.length === 1 ? '' : 's'} downloaded.`))
+        .catch((err) => setFailures((current) => [...current, `Manifest: ${err.message}`]));
     }
+    if (courier === 'waslah') setPickupOpen(true);
+    else if (autoDownload) await loadBills(done);
   }
 
   const blocked = !courier || busy || checking || finished || (single && (!preview || preview.issues?.length));
+  const readyCount = sentOrders.filter(billReady).length;
+  const needsPickup = sentOrders.some((order) => order.shipment?.canPickup && !order.shipment.pickupRequested);
+
+  if (finished && sentOrders.length) {
+    return (
+      <Modal kicker={COURIERS[courier].name} title={single ? `Order #${single.orderNumber} sent` : `${sentOrders.length} of ${orders.length} orders sent`} onClose={closeDone} busy={busy || billBusy}>
+        <div className="courier-summary courier-list">
+          {sentOrders.map((order) => (
+            <span key={`${order.storeId}-${order.id}`}>#{order.orderNumber} · {order.storeName} · {order.customer} · {order.shipment?.awb || 'Airway bill pending'}</span>
+          ))}
+        </div>
+        {error ? <p className="error">{error}</p> : null}
+        {failures.map((item) => <p className="error" key={item}>{item}</p>)}
+        {pickupOpen && needsPickup ? (
+          <div className="courier-box">
+            <h4>{single ? 'Schedule pickup' : 'Schedule pickup for these orders'}</h4>
+            <p className="muted">Schedule a pickup to get the EMX airway bills.</p>
+            <PickupForm config={config} busy={busy} onSubmit={schedulePickups} label="Schedule pickup" />
+            {busy ? <p className="muted">{progress}</p> : null}
+          </div>
+        ) : null}
+        {billBusy ? <p className="muted">Preparing one PDF with {readyCount} airway bills…</p> : null}
+        {bill && !billBusy ? <p className="courier-note good-note">{bill.count} airway bill{bill.count === 1 ? '' : 's'} combined into one PDF.</p> : null}
+        {(bill?.missing || []).map((item) => <p className="error" key={item}>{item}</p>)}
+        {billError ? <p className="error">{billError}</p> : null}
+        {manifestNote ? <p className="courier-note good-note">{manifestNote}</p> : null}
+        <ManifestDownload orders={sentOrders} layout={layout} onLayout={setLayout} disabled={busy || billBusy} />
+        <div className="send-actions">
+          <button className="btn ghost" type="button" disabled={busy || billBusy} onClick={closeDone}>Close</button>
+          {bill ? <button className="btn ghost" type="button" disabled={billBusy} onClick={() => setViewBill(true)}>Preview PDF</button> : null}
+          {bill?.missing?.length ? <button className="btn ghost" type="button" disabled={billBusy} onClick={() => loadBills(sentOrders)}>Try again</button> : null}
+          <button className="btn" type="button" disabled={busy || billBusy || (!readyCount && !bill)} onClick={() => (bill ? downloadBill(bill) : loadBills(sentOrders))}>
+            {billBusy ? 'Preparing PDF…' : (bill?.count || readyCount) ? `Download ${bill?.count || readyCount} airway bill${(bill?.count || readyCount) === 1 ? '' : 's'} (1 PDF)` : single ? 'Download airway bill' : 'Download airway bills (1 PDF)'}
+          </button>
+        </div>
+        {viewBill && bill ? <AirwayBillModal bill={bill} keepUrl onClose={() => setViewBill(false)} /> : null}
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -206,6 +602,23 @@ export function ShipModal({ orders, courier: initial = '', reship = false, onClo
             ))}
           </dl>
         </details>
+      ) : null}
+      {!finished ? (
+        <>
+          <label className="awb-auto">
+            <input type="checkbox" checked={autoDownload} disabled={busy} onChange={(event) => setAutoDownload(event.target.checked)} />
+            {single
+              ? (courier === 'waslah' ? 'Download the airway bill after scheduling pickup' : 'Download the airway bill after sending')
+              : (courier === 'waslah' ? 'Download all airway bills in one PDF after scheduling pickup' : 'Download all airway bills in one PDF after sending')}
+          </label>
+          <div className="manifest-auto">
+            <label className="awb-auto">
+              <input type="checkbox" checked={autoManifest} disabled={busy} onChange={(event) => setAutoManifest(event.target.checked)} />
+              Download the manifest after sending
+            </label>
+            {autoManifest ? <DropDown ariaLabel="Manifest layout" value={layout} onChange={setLayout} options={MANIFEST_LAYOUTS} disabled={busy} /> : null}
+          </div>
+        </>
       ) : null}
       {error ? <p className="error">{error}</p> : null}
       {failures.map((item) => <p className="error" key={item}>{item}</p>)}
@@ -290,27 +703,55 @@ export function PickupForm({ config, initial, busy, onSubmit, label = 'Schedule 
 export function BulkPickupModal({ orders, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState([]);
+  const [scheduled, setScheduled] = useState([]);
+  const [billBusy, setBillBusy] = useState(false);
+  const [billNote, setBillNote] = useState('');
+  const [layout, setLayout] = useState('warehouse');
   const { config } = useCourierConfig(orders[0].storeId);
   async function submit(pickup) {
     setBusy(true);
     const failed = [];
+    const done = [];
     for (const order of orders) {
       try {
         const payload = await courierAction(order, { action: 'pickup', pickup, confirm: true });
+        done.push(payload.order || order);
         onDone(payload.order, payload.message);
       } catch (err) {
         failed.push(`#${order.orderNumber}: ${err.message}`);
       }
     }
     setBusy(false);
-    if (failed.length) setErrors(failed);
-    else onClose();
+    setErrors(failed);
+    setScheduled(done);
   }
+  async function download() {
+    setBillBusy(true);
+    setBillNote('');
+    try {
+      const file = await fetchAirwayBills(scheduled);
+      downloadBill(file);
+      setTimeout(() => URL.revokeObjectURL(file.url), 10000);
+      setBillNote(`${file.count} airway bill${file.count === 1 ? '' : 's'} downloaded in one PDF.`);
+      setErrors(file.missing);
+      (await Promise.all(scheduled.map(reloadOrder))).forEach((order) => order && onDone(order));
+    } catch (err) {
+      setErrors([err.message]);
+    } finally {
+      setBillBusy(false);
+    }
+  }
+  const finished = scheduled.length > 0;
   return (
-    <Modal kicker="Waslah · EMX" title={`Schedule pickup for ${orders.length} order${orders.length === 1 ? '' : 's'}`} onClose={onClose} busy={busy}>
-      <PickupForm config={config} busy={busy} onSubmit={submit} />
+    <Modal kicker="Waslah · EMX" title={finished ? `Pickup scheduled for ${scheduled.length} order${scheduled.length === 1 ? '' : 's'}` : `Schedule pickup for ${orders.length} order${orders.length === 1 ? '' : 's'}`} onClose={onClose} busy={busy || billBusy}>
+      {!finished ? <PickupForm config={config} busy={busy} onSubmit={submit} /> : null}
+      {billNote ? <p className="courier-note good-note">{billNote}</p> : null}
       {errors.map((item) => <p className="error" key={item}>{item}</p>)}
-      <div className="send-actions"><button className="btn ghost" type="button" disabled={busy} onClick={onClose}>Close</button></div>
+      {finished ? <ManifestDownload orders={scheduled} layout={layout} onLayout={setLayout} disabled={billBusy} /> : null}
+      <div className="send-actions">
+        <button className="btn ghost" type="button" disabled={busy || billBusy} onClick={onClose}>Close</button>
+        {finished ? <button className="btn" type="button" disabled={billBusy} onClick={download}>{billBusy ? 'Preparing PDF…' : `Download ${scheduled.length} airway bill${scheduled.length === 1 ? '' : 's'} (1 PDF)`}</button> : null}
+      </div>
     </Modal>
   );
 }
@@ -353,7 +794,9 @@ function Timeline({ events }) {
 }
 
 export default function CourierPanel({ order, onChange }) {
-  const shipment = order.shipment || {};
+  const editable = useCanEdit();
+  const raw = order.shipment || {};
+  const shipment = editable ? raw : { ...raw, canShip: false, canPickup: false, canReship: false, canCancel: false };
   const { config, error: configError } = useCourierConfig(order.storeId);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
@@ -445,7 +888,7 @@ export default function CourierPanel({ order, onChange }) {
       ) : null}
 
       {!shipped && !shipment.canShip ? (
-        <p className="muted">{shipment.hasAddress ? 'This order cannot be sent to a courier in its current status.' : 'Add a shipping address before sending this order to a courier.'}</p>
+        <p className="muted">{!editable ? 'This order has not been sent to a courier.' : shipment.hasAddress ? 'This order cannot be sent to a courier in its current status.' : 'Add a shipping address before sending this order to a courier.'}</p>
       ) : null}
 
       {shipped ? (
@@ -471,7 +914,7 @@ export default function CourierPanel({ order, onChange }) {
           <div className="courier-actions">
             {shipment.labelReady ? <button className="btn tiny" type="button" disabled={Boolean(busy)} onClick={openBill}>{busy === 'label' ? 'Loading airway bill…' : 'View airway bill'}</button> : null}
             {shipment.emxLabelUrl ? <a className="btn tiny" href={shipment.emxLabelUrl} target="_blank" rel="noreferrer">View airway bill</a> : null}
-            <button className="btn tiny ghost" type="button" disabled={Boolean(busy)} onClick={() => run('refresh')}>{busy === 'refresh' ? 'Refreshing…' : 'Refresh tracking'}</button>
+            {editable ? <button className="btn tiny ghost" type="button" disabled={Boolean(busy)} onClick={() => run('refresh')}>{busy === 'refresh' ? 'Refreshing…' : 'Refresh tracking'}</button> : null}
             {shipment.carrierUrl && shipment.provider !== 'nextdrop' ? <a className="btn tiny ghost" href={shipment.carrierUrl} target="_blank" rel="noreferrer">Track on {shipment.provider === 'other' ? 'courier site' : 'EMX'}</a> : null}
             {shipment.trackPageUrl ? <a className="btn tiny ghost" href={shipment.trackPageUrl} target="_blank" rel="noreferrer">Customer tracking page</a> : null}
             {shipment.canPickup && shipment.pickupRequested ? <button className="btn tiny ghost" type="button" disabled={Boolean(busy)} onClick={() => setPickupOpen((value) => !value)}>Change pickup</button> : null}
@@ -482,7 +925,7 @@ export default function CourierPanel({ order, onChange }) {
           {shipment.provider === 'waslah' && shipment.labelReady ? (
             <p className="courier-note">
               {shipment.labelCount ? 'Airway bill downloaded.' : 'Airway bill not downloaded yet. Opening it marks the label as downloaded, the same as the store dashboard.'}
-              {!shipment.labelCount ? <> <button type="button" className="link-btn" disabled={Boolean(busy)} onClick={() => setAsk('printed')}>Mark as printed</button></> : null}
+              {editable && !shipment.labelCount ? <> <button type="button" className="link-btn" disabled={Boolean(busy)} onClick={() => setAsk('printed')}>Mark as printed</button></> : null}
             </p>
           ) : null}
 

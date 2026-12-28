@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { buildReportWorkbook, getReport } from '@/lib/reports';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 export async function GET(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('reports');
+  if (denied) return denied;
   const params = Object.fromEntries(new URL(request.url).searchParams);
   try {
     if (params.format === 'xlsx') {

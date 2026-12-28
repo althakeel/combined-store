@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { uploadStoreFile } from '@/lib/storeUpload';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +14,8 @@ function allowed(file) {
 }
 
 export async function POST(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize(['products', 'compare'], 'edit');
+  if (denied) return denied;
   try {
     const form = await request.formData();
     const storeId = String(form.get('storeId') || '');

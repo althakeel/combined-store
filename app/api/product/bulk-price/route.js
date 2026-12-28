@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { getProductsByKeys, listFilteredProducts } from '@/lib/queries';
 import { bulkUpdatePrices, nextBulkPrice } from '@/lib/productWrite';
 
@@ -32,7 +32,8 @@ function collectTargets(rows, target) {
 }
 
 export async function POST(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('products', 'edit');
+  if (denied) return denied;
   const body = await request.json().catch(() => ({}));
   try {
     const scope = body.scope === 'filtered' ? 'filtered' : 'selected';

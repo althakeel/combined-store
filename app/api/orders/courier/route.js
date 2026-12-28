@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
-import { courierConfig, courierLabel, runCourierAction } from '@/lib/courierBridge';
+import { authorize } from '@/lib/auth';
+import { courierConfig, courierLabel, courierLabels, runCourierAction } from '@/lib/courierBridge';
 import { getOrderDetail } from '@/lib/queries';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 function errorResponse(error) {
   const status = error?.status >= 400 && error.status < 600 ? error.status : 500;
@@ -17,7 +17,8 @@ function errorResponse(error) {
 }
 
 export async function GET(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('orders');
+  if (denied) return denied;
   const params = new URL(request.url).searchParams;
   const storeId = params.get('storeId') || '';
   const orderId = params.get('orderId') || '';
@@ -34,9 +35,27 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize(['orders', 'manifest']);
+  if (denied) return denied;
   const body = await request.json().catch(() => ({}));
+  if (body.action !== 'labels' && body.action !== 'label') {
+    const blocked = await authorize('orders', 'edit');
+    if (blocked) return blocked;
+  }
   try {
+    if (body.action === 'labels') {
+      if (body.confirm !== true) return NextResponse.json({ error: 'Please confirm this courier action.' }, { status: 400 });
+      const { buffer, fileName, included, missing } = await courierLabels(body.orders);
+      return new Response(buffer, {
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `inline; filename="${fileName}"`,
+          'Cache-Control': 'no-store',
+          'X-Labels-Included': String(included.length),
+          'X-Labels-Missing': encodeURIComponent(JSON.stringify(missing.map((item) => ({ ...item, error: item.error.slice(0, 120) })).slice(0, 20))),
+        },
+      });
+    }
     if (body.action === 'label') {
       if (body.confirm !== true) return NextResponse.json({ error: 'Please confirm this courier action.' }, { status: 400 });
       const orderIds = Array.isArray(body.orderIds) ? body.orderIds : [body.orderId];

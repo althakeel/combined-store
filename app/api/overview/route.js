@@ -1,12 +1,12 @@
-import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { getOverview } from '@/lib/queries';
+import { OVERVIEW_STEPS, progressResponse } from '@/lib/loadProgress';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('overview');
+  if (denied) return denied;
   const store = new URL(request.url).searchParams.get('store') || 'all';
-  const data = await getOverview(store);
-  return NextResponse.json(data);
+  return progressResponse(request, OVERVIEW_STEPS, (onProgress) => getOverview(store, onProgress));
 }

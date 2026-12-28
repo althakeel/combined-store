@@ -22,8 +22,6 @@ export default function BulkActionModal({
   const storeLabel = TARGETS.find((item) => item.value === target).name;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const deleting = action === 'delete';
-
   async function confirmAction() {
     setSaving(true);
     setError('');
@@ -46,14 +44,12 @@ export default function BulkActionModal({
     const payload = await response.json().catch(() => ({}));
     setSaving(false);
     if (!response.ok) {
-      setError(payload.error || (deleting ? 'Could not delete products' : 'Could not draft products'));
+      setError(payload.error || 'Could not draft products');
       return;
     }
-    const changed = deleting ? payload.deleted : payload.drafted;
+    const changed = payload.drafted;
     onDone?.(
-      deleting
-        ? `Deleted ${changed || 0} listings from ${storeLabel}.`
-        : `Drafted ${changed || 0} listings on ${storeLabel}.`,
+      `Drafted ${changed || 0} listings on ${storeLabel}.`,
       payload,
     );
   }
@@ -61,8 +57,8 @@ export default function BulkActionModal({
   return (
     <div className="send-overlay" onClick={() => { if (!saving) onClose?.(); }}>
       <div className="send-card" role="dialog" aria-modal="true" aria-labelledby="bulk-action-title" onClick={(event) => event.stopPropagation()}>
-        <p className="send-kicker">{deleting ? 'Bulk delete' : 'Bulk draft'}</p>
-        <h2 id="bulk-action-title">{deleting ? `Delete ${count} products?` : `Draft ${count} products?`}</h2>
+        <p className="send-kicker">Bulk draft</p>
+        <h2 id="bulk-action-title">Draft {count} products?</h2>
         <p className="muted">{scopeLabel}. Choose which store to change.</p>
         <div className="tabs filter-chips">
           {TARGETS.map((item) => (
@@ -70,13 +66,13 @@ export default function BulkActionModal({
           ))}
         </div>
         <p className="send-note">
-          {deleting ? `This removes these products from ${storeLabel}.` : `This unpublishes these products on ${storeLabel}.`}
+          This unpublishes these products on {storeLabel}.
         </p>
         {error ? <p className="error">{error}</p> : null}
         <div className="send-actions">
           <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>Cancel</button>
-          <button className={`btn ${deleting ? 'danger' : ''}`} type="button" disabled={saving} onClick={confirmAction}>
-            {saving ? (deleting ? 'Deleting…' : 'Drafting…') : deleting ? 'Delete products' : 'Draft products'}
+          <button className="btn" type="button" disabled={saving} onClick={confirmAction}>
+            {saving ? 'Drafting…' : 'Draft products'}
           </button>
         </div>
       </div>

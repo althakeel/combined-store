@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { getProductsByKeys, listFilteredProducts } from '@/lib/queries';
-import { bulkDraftProducts, deleteProducts } from '@/lib/productWrite';
+import { bulkDraftProducts } from '@/lib/productWrite';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,12 +32,16 @@ function collectTargets(rows, target) {
 }
 
 export async function POST(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('products', 'edit');
+  if (denied) return denied;
   const body = await request.json().catch(() => ({}));
+  if (body.action === 'delete') {
+    return NextResponse.json({ error: 'Deleting is disabled on this dashboard.' }, { status: 403 });
+  }
   try {
-    const action = body.action === 'delete' ? 'delete' : body.action === 'draft' ? 'draft' : '';
-    if (!action) throw new Error('Choose draft or delete');
-    if (body.confirm !== true) throw new Error(action === 'delete' ? 'Confirm the delete before removing products' : 'Confirm the draft before unpublishing products');
+    const action = body.action === 'draft' ? 'draft' : '';
+    if (!action) throw new Error('Choose an action');
+    if (body.confirm !== true) throw new Error('Confirm the draft before unpublishing products');
 
     const scope = body.scope === 'filtered' ? 'filtered' : 'selected';
     const target = ['row', 'other', 'both', 'store1920', 'hamody'].includes(body.target) ? body.target : 'row';
@@ -65,7 +69,7 @@ export async function POST(request) {
     if (!targets.length) throw new Error('No store listing matched this action');
     if (targets.length > 25000) throw new Error('Too many products in one action');
 
-    const result = action === 'delete' ? await deleteProducts(targets) : await bulkDraftProducts(targets);
+    const result = await bulkDraftProducts(targets);
     return NextResponse.json({ ...result, count: targets.length, action });
   } catch (error) {
     return NextResponse.json({ error: error?.message || 'Could not update products' }, { status: 400 });

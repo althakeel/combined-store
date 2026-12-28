@@ -156,7 +156,7 @@ function Sales({ data }) {
       >
         <Chart
           points={[...periods].reverse().map((p) => ({ ...p, short: grain === 'week' ? p.label.split(' – ')[0] : p.label }))}
-          series={[{ key: 'revenue', label: 'Net revenue', color: '#2563eb', format: aed }]}
+          series={[{ key: 'revenue', label: 'Net revenue', color: '#1e3a8a', format: aed }]}
         />
         <Table scroll head={['Period', 'Orders', 'Failed', 'Net revenue', 'Costs', 'Profit', 'Margin']} empty={periods.length ? '' : 'No sales in this range.'}>
           {periods.map((p) => (

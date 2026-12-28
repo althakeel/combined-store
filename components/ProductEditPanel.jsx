@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import APlusEditor from '@/components/APlusEditor';
+import { useCanEdit } from '@/components/Access';
 import DropDown, { MultiDropDown } from '@/components/DropDown';
 import { money } from '@/lib/format';
 
@@ -349,6 +350,7 @@ function payloadFromForm(form) {
 }
 
 export default function ProductEditPanel({ listings, create = false, onClose, onSaved }) {
+  const editable = useCanEdit();
   const listingKey = (listings || []).map((item) => `${item.storeId}:${item.productId}`).join('|');
   const [details, setDetails] = useState({});
   const [source, setSource] = useState('store1920');
@@ -617,6 +619,7 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
   }
 
   async function addImages(fileList) {
+    if (!editable) return;
     const files = Array.from(fileList || []).filter(isMediaFile).map(namedMediaFile);
     if (!files.length) {
       setError('Choose image or video files.');
@@ -757,12 +760,12 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
 
   return (
     <div className="edit-popup" onClick={() => { if (!saving) onClose?.(); }}>
-      <form className="panel edit-panel edit-panel-full" role="dialog" aria-modal="true" aria-labelledby="edit-product-title" onClick={(event) => event.stopPropagation()} onSubmit={save}>
+      <form className={`panel edit-panel edit-panel-full${editable ? '' : ' read-only'}`} role="dialog" aria-modal="true" aria-labelledby="edit-product-title" onClick={(event) => event.stopPropagation()} onSubmit={editable ? save : (event) => event.preventDefault()}>
         <div className="edit-head">
           {image ? <img src={image} alt="" /> : <div className="edit-photo empty" />}
           <div>
             <p className="send-kicker">Product details</p>
-            <h2 id="edit-product-title">{create ? 'Add product' : 'Edit product'}</h2>
+            <h2 id="edit-product-title">{create ? 'Add product' : editable ? 'Edit product' : 'View product'}</h2>
             <p className="muted">{create ? 'Choose both stores, Store1920 only, or Hamody only.' : `${form.sku || 'No SKU'} · Store1920 and Hamody fields, including Arabic.`}</p>
           </div>
           <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>Close</button>
@@ -819,6 +822,7 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
             );
           })}
         </div>
+        {editable ? <>
         <p className="edit-choice">
           {target === 'both'
             ? (create ? 'Selected: both stores.' : 'Selected: save both stores.')
@@ -849,6 +853,7 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
             {aiLoading ? 'Auto filling…' : 'Auto Fill With AI'}
           </button>
         </div>
+        </> : null}
 
         <div className="tabs filter-chips edit-jumps">
           {SECTIONS.map(([id, label]) => (
@@ -856,6 +861,7 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
           ))}
         </div>
 
+        <fieldset className="edit-fields" disabled={!editable}>
         {section === 'basics' ? (
           <div className="edit-section">
             <label>
@@ -1347,15 +1353,17 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
           </div>
         ) : null}
 
+        </fieldset>
+
         <div className="row-actions edit-popup-actions">
-          <button className="btn" type="submit" disabled={saving || loading || uploading}>
+          {editable ? <button className="btn" type="submit" disabled={saving || loading || uploading}>
             {saving
               ? (create ? 'Adding…' : 'Saving…')
               : create
                 ? (target === 'both' ? 'Add to both stores' : `Add to ${STORE_NAMES[target] || 'store'}`)
                 : (target === 'both' ? 'Update both stores' : `Update ${STORE_NAMES[target] || 'store'}`)}
-          </button>
-          <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>Cancel</button>
+          </button> : null}
+          <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>{editable ? 'Cancel' : 'Close'}</button>
         </div>
       </form>
     </div>

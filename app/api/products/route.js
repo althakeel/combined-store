@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { getProducts, listFilteredProductKeys } from '@/lib/queries';
-import { syncSharedStock } from '@/lib/crossStoreStock';
+import { PRODUCT_STEPS, progressResponse } from '@/lib/loadProgress';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize('products');
+  if (denied) return denied;
   const params = new URL(request.url).searchParams;
   const filters = {
     store: params.get('store') || 'all',
@@ -21,15 +22,13 @@ export async function GET(request) {
     const data = await listFilteredProductKeys(filters);
     return NextResponse.json(data);
   }
-  try {
-    await syncSharedStock();
-  } catch (error) {
-    console.error('Cross-store stock sync failed', error);
+  if (params.get('live') === '1') {
+    return NextResponse.json(await getProducts({ ...filters, page: params.get('page') || 1, limit: params.get('limit') || 20 }));
   }
-  const data = await getProducts({
+  return progressResponse(request, PRODUCT_STEPS, (onProgress) => getProducts({
     ...filters,
     page: params.get('page') || 1,
     limit: params.get('limit') || 20,
-  });
-  return NextResponse.json(data);
+    onProgress,
+  }));
 }

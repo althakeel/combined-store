@@ -3,10 +3,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import Shell from '@/components/Shell';
-import CourierPanel, { AirwayBillModal, BulkPickupModal, ShipModal, fetchAirwayBill } from '@/components/CourierPanel';
+import { useCanEdit } from '@/components/Access';
+import CourierPanel, { AirwayBillModal, BulkPickupModal, ShipModal, ManifestPicker, fetchAirwayBills, reloadOrder } from '@/components/CourierPanel';
 import FilterChips from '@/components/FilterChips';
+import useHubSearch from '@/components/useHubSearch';
+import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import DropDown from '@/components/DropDown';
 import { money, statusClass, when } from '@/lib/format';
+import { ORDER_TIME_PRESETS, fromDubaiInput, presetRange } from '@/lib/manifestRange';
+
+const ANY_TIME = { from: '', to: '' };
+const PAGE_SIZES = [20, 50, 100, 200];
 
 function statusLabel(value) {
   if (!value || value === 'ALL') return 'All statuses';
@@ -23,73 +30,121 @@ const COURIER_FILTERS = [
 const orderKey = (order) => `${order.storeId}-${order.id}`;
 
 export default function OrdersPage() {
+  const editable = useCanEdit();
   const [store, setStore] = useState('all');
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('ALL');
   const [courier, setCourier] = useState('all');
+  const [timePreset, setTimePreset] = useState('all');
+  const [range, setRange] = useState(ANY_TIME);
+  const [appliedRange, setAppliedRange] = useState(ANY_TIME);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [data, setData] = useState(null);
   const [selected, setSelected] = useState(null);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-  const [checked, setChecked] = useState([]);
+  const [picked, setPicked] = useState([]);
   const [shipOrders, setShipOrders] = useState(null);
   const [pickupOrders, setPickupOrders] = useState(null);
-  const [bills, setBills] = useState([]);
+  const [bill, setBill] = useState(null);
+  const [manifestFor, setManifestFor] = useState(null);
   const [billBusy, setBillBusy] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const filtersOn = store !== 'all' || status !== 'ALL' || courier !== 'all' || Boolean(search);
+  const rangeStart = fromDubaiInput(range.from);
+  const rangeEnd = fromDubaiInput(range.to);
+  const rangeError = rangeStart && rangeEnd && rangeEnd <= rangeStart ? 'The end time must be after the start time.' : '';
+  const timeOn = Boolean(appliedRange.from || appliedRange.to);
+  const filtersOn = store !== 'all' || status !== 'ALL' || courier !== 'all' || timePreset !== 'all' || Boolean(search);
+
+  function chooseTime(value) {
+    setTimePreset(value);
+    if (value === 'custom') {
+      if (!range.from && !range.to) {
+        const next = presetRange('today');
+        setRange(next);
+        setAppliedRange(next);
+        setPage(1);
+      }
+      return;
+    }
+    const next = value === 'all' ? ANY_TIME : presetRange(value);
+    setRange(next);
+    setAppliedRange(next);
+    setPage(1);
+  }
+
+  function editRange(key, value) {
+    setTimePreset('custom');
+    setRange((current) => ({ ...current, [key]: value }));
+  }
+
+  useEffect(() => {
+    if (rangeError || (range.from === appliedRange.from && range.to === appliedRange.to)) return undefined;
+    const timer = setTimeout(() => {
+      setAppliedRange(range);
+      setPage(1);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [range, appliedRange, rangeError]);
 
   const updateOrder = useCallback((next, message) => {
     if (!next) return;
     const key = orderKey(next);
     setSelected((current) => (current && orderKey(current) === key ? next : current));
     setData((current) => (current ? { ...current, orders: current.orders.map((row) => (orderKey(row) === key ? next : row)) } : current));
+    setPicked((current) => (current.some((row) => orderKey(row) === key) ? current.map((row) => (orderKey(row) === key ? next : row)) : current));
     if (message) setNotice(message);
   }, []);
 
   const rows = data?.orders || [];
-  const picked = rows.filter((order) => checked.includes(orderKey(order)));
-  const shippable = picked.filter((order) => order.shipment?.canShip);
+  const checked = new Set(picked.map(orderKey));
+  const pickedHere = rows.filter((order) => checked.has(orderKey(order))).length;
+  const pickedElsewhere = picked.length - pickedHere;
+  const shippable = editable ? picked.filter((order) => order.shipment?.canShip) : [];
   const labelled = picked.filter((order) => order.shipment?.labelReady);
-  const pickable = picked.filter((order) => order.shipment?.canPickup);
+  const pickable = editable ? picked.filter((order) => order.shipment?.canPickup) : [];
+  const sentPicked = picked.filter((order) => ['nextdrop', 'waslah', 'emx'].includes(order.shipment?.provider));
 
   function toggle(order) {
     const key = orderKey(order);
-    setChecked((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
+    setPicked((current) => (current.some((row) => orderKey(row) === key) ? current.filter((row) => orderKey(row) !== key) : [...current, order]));
+  }
+
+  function togglePage(on) {
+    const here = new Set(rows.map(orderKey));
+    setPicked((current) => {
+      const others = current.filter((row) => !here.has(orderKey(row)));
+      return on ? [...others, ...rows] : others;
+    });
   }
 
   async function openBills(orders) {
     setError('');
     setBillBusy(orders.length === 1 ? orderKey(orders[0]) : 'bulk');
-    const groups = {};
-    for (const order of orders) {
-      const key = `${order.storeId}:${order.shipment.provider}`;
-      (groups[key] ||= []).push(order);
+    try {
+      setBill(await fetchAirwayBills(orders));
+      const waslah = orders.filter((order) => order.shipment.provider === 'waslah');
+      (await Promise.all(waslah.map(reloadOrder))).forEach((order) => updateOrder(order));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBillBusy('');
     }
-    const files = [];
-    const problems = [];
-    for (const group of Object.values(groups)) {
-      const first = group[0];
-      try {
-        const file = await fetchAirwayBill(first.storeId, group.map((order) => order.id));
-        files.push({ ...file, title: group.length === 1 ? `Order #${first.orderNumber} · ${first.shipment.awb || first.shipment.providerName}` : `${first.storeName} · ${first.shipment.providerName} · ${group.length} orders` });
-        if (first.shipment.provider === 'waslah') {
-          for (const order of group) {
-            const response = await fetch(`/api/orders/courier?storeId=${order.storeId}&orderId=${order.id}`);
-            const payload = await response.json().catch(() => ({}));
-            updateOrder(payload.order);
-          }
-        }
-      } catch (err) {
-        problems.push(err.message);
-      }
-    }
-    setBills(files);
-    setError(problems.join(' '));
-    setBillBusy('');
   }
+
+  const ready = useHubSearch(setQ, setSearch);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const initialStore = url.searchParams.get('store');
+    if (initialStore === 'store1920' || initialStore === 'hamody') {
+      setStore(initialStore);
+      url.searchParams.delete('store');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search);
+    }
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -99,36 +154,50 @@ export default function OrdersPage() {
     return () => clearTimeout(timer);
   }, [q]);
 
+  const { progress, load: loadWithProgress, fail: failProgress } = useLoadProgress();
+
   useEffect(() => {
-    let ignore = false;
+    if (!ready) return undefined;
+    const controller = new AbortController();
     setLoading(true);
-    setChecked([]);
-    const params = new URLSearchParams({ store, q: search, status, courier, page: String(page), limit: '20' });
-    fetch(`/api/orders?${params}`)
-      .then(async (response) => {
-        if (response.status === 401) {
-          window.location.href = '/login';
-          return null;
-        }
-        return response.json();
-      })
+    const params = new URLSearchParams({ store, q: search, status, courier, page: String(page), limit: String(pageSize) });
+    if (appliedRange.from) params.set('from', appliedRange.from);
+    if (appliedRange.to) params.set('to', appliedRange.to);
+    loadWithProgress(`/api/orders?${params}`, controller.signal)
       .then((payload) => {
-        if (!ignore && payload) setData(payload);
+        if (!controller.signal.aborted && payload) {
+          setData(payload);
+          const fresh = new Map((payload.orders || []).map((row) => [orderKey(row), row]));
+          setPicked((current) => (current.length ? current.map((row) => fresh.get(orderKey(row)) || row) : current));
+          setError((current) => (current === 'Could not load orders' ? '' : current));
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        failProgress();
+        setError('Could not load orders');
       })
       .finally(() => {
-        if (!ignore) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { ignore = true; };
-  }, [store, search, status, courier, page]);
+    return () => controller.abort();
+  }, [ready, store, search, status, courier, appliedRange, page, pageSize, loadWithProgress, failProgress]);
 
   async function openOrder(order) {
-    const response = await fetch(`/api/orders/courier?storeId=${order.storeId}&orderId=${order.id}`);
-    const payload = await response.json().catch(() => ({}));
-    setSelected(payload.order || order);
+    setSelected((await reloadOrder(order)) || order);
   }
 
   return (
-    <Shell title="Orders" subtitle="See Store1920 and Hamody orders together, or filter by store.">
+    <Shell
+      title="Orders"
+      subtitle="See Store1920 and Hamody orders together, or filter by store."
+      actions={(
+        <>
+          <Link className="btn ghost" href="/reports/orders">Orders report</Link>
+          <Link className="btn ghost" href="/manifest">Today’s sent orders &amp; manifest</Link>
+        </>
+      )}
+    >
       <div className="order-filters">
         <label>
           Search
@@ -179,6 +248,7 @@ export default function OrdersPage() {
               setStore('all');
               setStatus('ALL');
               setCourier('all');
+              chooseTime('all');
               setQ('');
               setSearch('');
               setPage(1);
@@ -187,37 +257,65 @@ export default function OrdersPage() {
             Clear filters
           </button>
         ) : null}
+        <div className="order-time">
+          <div className="order-filter-group">
+            <span>Order time (Dubai)</span>
+            <FilterChips value={timePreset} onChange={chooseTime} options={ORDER_TIME_PRESETS} />
+          </div>
+          <label>
+            From
+            <input type="datetime-local" aria-label="Orders from" value={range.from} onChange={(event) => editRange('from', event.target.value)} />
+          </label>
+          <label>
+            To
+            <input type="datetime-local" aria-label="Orders to" value={range.to} onChange={(event) => editRange('to', event.target.value)} />
+          </label>
+          {rangeError ? <p className="error">{rangeError}</p> : null}
+        </div>
       </div>
       {filtersOn ? (
         <p className="order-filter-note">
           Showing {store === 'all' ? 'both stores' : store === 'hamody' ? 'Hamody' : 'Store1920'}
+          {timeOn ? ` · ${timePreset !== 'custom' ? `${ORDER_TIME_PRESETS.find((item) => item.value === timePreset)?.label} (` : ''}${appliedRange.from ? when(fromDubaiInput(appliedRange.from)) : 'Start'} – ${appliedRange.to ? when(fromDubaiInput(appliedRange.to)) : 'Now'}${timePreset !== 'custom' ? ')' : ''}` : ''}
           {status !== 'ALL' ? ` · ${statusLabel(status)}` : ''}
           {courier !== 'all' ? ` · ${COURIER_FILTERS.find((item) => item.value === courier)?.label}` : ''}
           {search ? ` · “${search}”` : ''}
         </p>
       ) : null}
-      {loading ? <div className="loading slim">Updating orders…</div> : null}
+      <LoadProgress progress={progress} />
       {(data?.errors || []).map((item) => (
         <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>
       ))}
-      <div className="manifest-link">
-        <Link className="btn tiny ghost" href="/reports/orders">Orders report</Link>
-        <Link className="btn tiny ghost" href="/manifest">Today’s sent orders &amp; manifest</Link>
-      </div>
       {notice ? <p className="courier-note good-note">{notice} <button type="button" className="link-btn" onClick={() => setNotice('')}>Dismiss</button></p> : null}
       {error ? <p className="error">{error}</p> : null}
       {picked.length ? (
         <div className="bulk-bar courier-bulk">
-          <span>{picked.length} selected</span>
+          <span>{picked.length} selected{pickedElsewhere ? ` (${pickedElsewhere} on other pages or filters)` : ''}</span>
           {shippable.length ? <button className="btn tiny" type="button" onClick={() => setShipOrders(shippable)}>{`Send ${shippable.length} to courier`}</button> : null}
-          {labelled.length ? <button className="btn tiny ghost" type="button" disabled={Boolean(billBusy)} onClick={() => openBills(labelled)}>{billBusy === 'bulk' ? 'Loading airway bills…' : `Airway bills (${labelled.length})`}</button> : null}
+          {labelled.length ? <button className="btn tiny ghost" type="button" disabled={Boolean(billBusy)} onClick={() => openBills(labelled)}>{billBusy === 'bulk' ? 'Loading airway bills…' : labelled.length > 1 ? `Airway bills (${labelled.length}) in 1 PDF` : 'Airway bill (1)'}</button> : null}
           {pickable.length ? <button className="btn tiny ghost" type="button" onClick={() => setPickupOrders(pickable)}>{`Schedule pickup (${pickable.length})`}</button> : null}
-          {!shippable.length && !labelled.length && !pickable.length ? <span>No courier actions for these orders</span> : null}
-          <button className="btn tiny ghost" type="button" onClick={() => setChecked([])}>Clear</button>
+          {sentPicked.length ? <button className="btn tiny" type="button" onClick={() => setManifestFor(sentPicked)}>{`Download manifest (${sentPicked.length})`}</button> : null}
+          {!shippable.length && !labelled.length && !pickable.length && !sentPicked.length ? <span>No courier actions for these orders</span> : null}
+          <button className="btn tiny ghost" type="button" onClick={() => setPicked([])}>Clear selection</button>
         </div>
       ) : null}
-      <div className="table-wrap">
-        {!data ? <div className="loading">Loading orders from both stores…</div> : (
+      <div className="order-list-bar">
+        <span>
+          {data?.total ? `Showing ${(data.page - 1) * data.limit + 1}–${(data.page - 1) * data.limit + rows.length} of ${data.total} orders` : ''}
+        </span>
+        <button className="btn tiny manifest-open" type="button" onClick={() => setManifestFor(sentPicked)}>Download manifest &amp; airway bills</button>
+        <label className="page-size">
+          Orders per page
+          <DropDown
+            ariaLabel="Orders per page"
+            value={String(pageSize)}
+            onChange={(value) => { setPageSize(Number(value)); setPage(1); }}
+            options={PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
+          />
+        </label>
+      </div>
+      <div className="table-wrap" hidden={!data && loading}>
+        {!data ? (loading ? null : <div className="loading">Orders are not available.</div>) : (
           <table>
             <thead>
               <tr>
@@ -225,8 +323,9 @@ export default function OrdersPage() {
                   <input
                     type="checkbox"
                     aria-label="Select all orders on this page"
-                    checked={rows.length > 0 && picked.length === rows.length}
-                    onChange={(event) => setChecked(event.target.checked ? rows.map(orderKey) : [])}
+                    checked={rows.length > 0 && pickedHere === rows.length}
+                    ref={(input) => { if (input) input.indeterminate = pickedHere > 0 && pickedHere < rows.length; }}
+                    onChange={(event) => togglePage(event.target.checked)}
                   />
                 </th>
                 <th>Store</th>
@@ -246,10 +345,10 @@ export default function OrdersPage() {
                 return (
                   <tr key={key} onClick={() => openOrder(order)} style={{ cursor: 'pointer' }}>
                     <td className="check-cell" onClick={(event) => event.stopPropagation()}>
-                      <input type="checkbox" aria-label={`Select order ${order.orderNumber}`} checked={checked.includes(key)} onChange={() => toggle(order)} />
+                      <input type="checkbox" aria-label={`Select order ${order.orderNumber}`} checked={checked.has(key)} onChange={() => toggle(order)} />
                     </td>
                     <td><span className={`pill ${order.storeId}`}>{order.storeName}</span></td>
-                    <td>#{order.orderNumber || '—'}</td>
+                    <td className="order-no">#{order.orderNumber || '—'}</td>
                     <td>{order.customer}<br /><span className="muted">{order.phone}</span></td>
                     <td>{order.paymentMethod || '—'}<br /><span className={`status ${order.isPaid ? 'ok' : 'warn'}`}>{order.isPaid ? 'Paid' : (order.paymentStatus || 'Unpaid')}</span></td>
                     <td><span className={`status ${statusClass(order.status)}`}>{statusLabel(order.status)}</span></td>
@@ -261,7 +360,7 @@ export default function OrdersPage() {
                           {shipment.liveStatus ? <small className="muted">{shipment.liveStatus}</small> : null}
                         </>
                       ) : null}
-                      {shipment.canShip ? (
+                      {editable && shipment.canShip ? (
                         <button className="btn tiny" type="button" onClick={(event) => { event.stopPropagation(); setShipOrders([order]); }}>Send to courier</button>
                       ) : null}
                       {shipment.labelReady ? (
@@ -269,19 +368,20 @@ export default function OrdersPage() {
                           {billBusy === key ? 'Loading…' : 'Airway bill'}
                         </button>
                       ) : null}
-                      {!shipment.provider && !shipment.canShip ? <span className="muted">—</span> : null}
+                      {!shipment.provider && (!shipment.canShip || !editable) ? <span className="muted">—</span> : null}
                     </td>
-                    <td>{money(order.total)}</td>
-                    <td>{when(order.createdAt)}</td>
+                    <td className="order-total">{money(order.total)}</td>
+                    <td className="muted">{when(order.createdAt)}</td>
                   </tr>
                 );
               })}
+              {!rows.length ? <tr><td colSpan={9} className="loading">No orders match these filters.</td></tr> : null}
             </tbody>
           </table>
         )}
       </div>
-      <div className="pager">
-        <button className="btn" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
+      <div className="pager" hidden={!data}>
+        <button className="btn ghost" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
         <span>Page {data?.page || 1} of {data?.totalPages || 1} · {data?.total || 0} orders</span>
         <button className="btn" disabled={page >= (data?.totalPages || 1)} onClick={() => setPage((value) => value + 1)}>Next</button>
       </div>
@@ -356,7 +456,8 @@ export default function OrdersPage() {
       ) : null}
       {shipOrders ? <ShipModal orders={shipOrders} onClose={() => setShipOrders(null)} onDone={updateOrder} /> : null}
       {pickupOrders ? <BulkPickupModal orders={pickupOrders} onClose={() => setPickupOrders(null)} onDone={updateOrder} /> : null}
-      {bills[0] ? <AirwayBillModal key={bills[0].url} bill={bills[0]} onClose={() => setBills((current) => current.slice(1))} /> : null}
+      {manifestFor ? <ManifestPicker initial={manifestFor} onClose={() => setManifestFor(null)} onOrderChange={updateOrder} /> : null}
+      {bill ? <AirwayBillModal key={bill.url} bill={bill} onClose={() => setBill(null)} /> : null}
     </Shell>
   );
 }

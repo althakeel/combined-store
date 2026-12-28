@@ -1,10 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import StockSync, { useStockSync } from '@/components/StockSync';
 import Shell from '@/components/Shell';
+import useHubSearch from '@/components/useHubSearch';
+import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
-import DeleteProductModal from '@/components/DeleteProductModal';
+import { useCanEdit } from '@/components/Access';
 import BulkActionModal from '@/components/BulkActionModal';
 import MatchPriceModal from '@/components/MatchPriceModal';
 import AutofillModal from '@/components/AutofillModal';
@@ -98,6 +101,7 @@ function priceGap(product) {
 }
 
 export default function ProductsPage() {
+  const editable = useCanEdit();
   const [store, setStore] = useState('all');
   const [q, setQ] = useState('');
   const [search, setSearch] = useState('');
@@ -131,11 +135,13 @@ export default function ProductsPage() {
   const [error, setError] = useState('');
   const [editListings, setEditListings] = useState(null);
   const [addingProduct, setAddingProduct] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState(null);
   const [bulkAction, setBulkAction] = useState(null);
   const [matchPrice, setMatchPrice] = useState(null);
   const [autofill, setAutofill] = useState(null);
   const [selectingAll, setSelectingAll] = useState(false);
+  const [toolPanel, setToolPanel] = useState('');
+
+  const ready = useHubSearch(setQ, setSearch);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -180,29 +186,33 @@ export default function ProductsPage() {
     };
   }
 
+  const { progress, load: loadWithProgress, fail: failProgress } = useLoadProgress();
+
   useEffect(() => {
-    let ignore = false;
+    if (!ready) return undefined;
+    const controller = new AbortController();
     setLoading(true);
     const params = listParams({
       page: String(page),
       limit: '20',
     });
-    fetch(`/api/products?${params}`)
-      .then(async (response) => {
-        if (response.status === 401) {
-          window.location.href = '/login';
-          return null;
-        }
-        return response.json();
-      })
+    loadWithProgress(`/api/products?${params}`, controller.signal)
       .then((payload) => {
-        if (!ignore && payload) setData(payload);
+        if (!controller.signal.aborted && payload) {
+          setData(payload);
+          setError((current) => (current === 'Could not load products' ? '' : current));
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        failProgress();
+        setError('Could not load products');
       })
       .finally(() => {
-        if (!ignore) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { ignore = true; };
-  }, [store, search, stock, published, priceCompare, belowKind, belowSearch, page, reloadKey]);
+    return () => controller.abort();
+  }, [ready, store, search, stock, published, priceCompare, belowKind, belowSearch, page, reloadKey, loadWithProgress, failProgress]);
 
   useEffect(() => {
     function refresh() {
@@ -215,6 +225,22 @@ export default function ProductsPage() {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, []);
+
+  const liveQuery = listParams({ page: String(page), limit: '20', live: '1' }).toString();
+  const liveRef = useRef(liveQuery);
+  liveRef.current = liveQuery;
+  const stockSync = useStockSync(async () => {
+    const query = liveRef.current;
+    try {
+      const response = await fetch(`/api/products?${query}`, { cache: 'no-store' });
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (liveRef.current !== query || !Array.isArray(payload.products)) return;
+      setData(payload);
+    } catch {
+      // The next stock change refreshes again.
+    }
+  }, loading || Boolean(editListings || addingProduct || bulkAction || matchPrice || autofill || pending || bulkSend || bulkSaving));
 
   const products = data?.products || [];
   const selectedProducts = useMemo(
@@ -575,6 +601,7 @@ export default function ProductsPage() {
     setReloadKey((value) => value + 1);
   }
 
+  const filtersOn = store !== 'all' || priceCompare !== 'all' || stock !== 'all' || published !== 'all' || Boolean(q) || belowAmount !== '';
   const pendingOther = pending ? otherStoreOf(pending.storeId) : null;
   const bulkCountLabel = bulkScope === 'filtered'
     ? `${data?.total || 0} products in this filter`
@@ -657,10 +684,29 @@ export default function ProductsPage() {
   }
 
   return (
-    <Shell title="Products" subtitle="Store1920 and Hamody side by side. Filter the gap, then change prices or send a missing listing.">
+    <Shell
+      title="Products"
+      subtitle="Store1920 and Hamody side by side. Filter the gap, then change prices or send a missing listing."
+      actions={(
+        <>
+          <StockSync status={stockSync} />
+          {editable ? <>
+          <button className={`btn ghost ${toolPanel === 'send' ? 'is-on' : ''}`} type="button" aria-expanded={toolPanel === 'send'} onClick={() => setToolPanel((value) => (value === 'send' ? '' : 'send'))}>
+            Send products
+          </button>
+          <button className="btn add" type="button" onClick={() => { setError(''); setNotice(''); setAddingProduct(true); }}>
+            + Add product
+          </button>
+          </> : null}
+        </>
+      )}
+    >
       <div className="products-board catalog-board">
         <div className="catalog-toolbar">
-          <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search name, SKU, brand" />
+          <label>
+            Search
+            <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search name, SKU, brand" />
+          </label>
           <label>
             Store
             <DropDown
@@ -741,8 +787,32 @@ export default function ProductsPage() {
               />
             </span>
           </label>
+          {filtersOn ? (
+            <button
+              className="btn ghost"
+              type="button"
+              onClick={() => {
+                setQ('');
+                setSearch('');
+                setStore('all');
+                setBulkTarget('both');
+                setPriceCompare('all');
+                setStock('all');
+                setPublished('all');
+                setBelowKind('stock');
+                setBelowAmount('');
+                setBelowSearch('');
+                setPage(1);
+                setSelected({});
+                setBulkPreview(null);
+              }}
+            >
+              Clear filters
+            </button>
+          ) : null}
         </div>
 
+        {toolPanel === 'send' ? (
         <div className="send-bar">
           <div className="send-bar-row">
             <strong>Send products</strong>
@@ -772,13 +842,12 @@ export default function ProductsPage() {
             <button className="btn send" type="button" onClick={() => openBulkSend('all')}>
               Send all from {STORE_NAMES[sendFromStore]}
             </button>
+            <button className="btn ghost" type="button" onClick={() => setToolPanel('')}>Close</button>
           </div>
         </div>
+        ) : null}
 
-        <div className="catalog-actions">
-          <button className="btn add" type="button" onClick={() => { setError(''); setNotice(''); setAddingProduct(true); }}>
-            Add product
-          </button>
+        {editable ? <div className={`catalog-actions ${selectedProducts.length || bulkScope === 'filtered' ? 'has-selection' : ''}`}>
           <label className="bulk-check">
             <input type="checkbox" checked={pageSelected} onChange={togglePage} />
             Select this page
@@ -791,13 +860,10 @@ export default function ProductsPage() {
               Clear selection
             </button>
           ) : null}
-          <span>{bulkCountLabel}</span>
-          <button className="btn" type="button" onClick={() => openBulkAction('draft')}>Draft</button>
-          <button className="btn danger" type="button" onClick={() => openBulkAction('delete')}>Delete</button>
-          <button className="btn" type="button" onClick={openBulkMatchPrice}>Make same price</button>
-          <button className="btn" type="button" onClick={openBulkAutofill}>AI Auto Fill</button>
+          <span className="bulk-count">{bulkCountLabel}</span>
+          <span className="bulk-sep" />
           <DropDown
-            ariaLabel="Price change scope"
+            ariaLabel="Bulk action scope"
             value={bulkScope}
             onChange={(value) => { setBulkScope(value); setBulkPreview(null); }}
             options={[
@@ -805,6 +871,15 @@ export default function ProductsPage() {
               { value: 'filtered', label: 'Every product in this filter' },
             ]}
           />
+          <button className="btn ghost" type="button" onClick={() => openBulkAction('draft')}>Draft</button>
+          <button className="btn ghost" type="button" onClick={openBulkMatchPrice}>Make same price</button>
+          <button className="btn ghost" type="button" onClick={openBulkAutofill}>AI Auto Fill</button>
+          <button className={`btn ghost ${toolPanel === 'price' ? 'is-on' : ''}`} type="button" aria-expanded={toolPanel === 'price'} onClick={() => setToolPanel((value) => (value === 'price' ? '' : 'price'))}>
+            Change prices
+          </button>
+          {toolPanel === 'price' ? (
+          <div className="bulk-price-row">
+          <strong>Change prices</strong>
           <DropDown
             ariaLabel="Price change target"
             value={bulkTarget}
@@ -847,22 +922,23 @@ export default function ProductsPage() {
           <button className="btn" type="button" disabled={bulkSaving} onClick={previewBulk}>
             {bulkSaving ? 'Checking…' : 'Review price change'}
           </button>
-        </div>
+          </div>
+          ) : null}
+        </div> : null}
 
         {error ? <p className="error">{error}</p> : null}
         {notice ? <p className="ok-note">{notice}</p> : null}
         {(data?.errors || []).map((item) => (
           <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>
         ))}
-        {loading ? <div className="loading slim">Updating products…</div> : null}
+        <LoadProgress progress={progress} />
 
-        <div className="catalog-table-wrap">
-          {!data && loading ? <div className="loading">Loading products from both stores…</div> : null}
+        <div className="catalog-table-wrap" hidden={!data && loading}>
           {products.length ? (
             <table className="catalog-table">
               <thead>
                 <tr>
-                  <th></th>
+                  {editable ? <th></th> : null}
                   <th>Product</th>
                   <th>Store1920</th>
                   <th>Hamody</th>
@@ -879,11 +955,13 @@ export default function ProductsPage() {
                   const gap = priceGap(product);
                   return (
                     <tr className={`${!product.otherStore ? 'missing' : ''} ${selected[key] ? 'picked' : ''}`} key={key}>
-                      <td>
-                        <label className="bulk-check">
-                          <input type="checkbox" checked={Boolean(selected[key])} onChange={() => toggleProduct(product)} />
-                        </label>
-                      </td>
+                      {editable ? (
+                        <td>
+                          <label className="bulk-check">
+                            <input type="checkbox" checked={Boolean(selected[key])} onChange={() => toggleProduct(product)} />
+                          </label>
+                        </td>
+                      ) : null}
                       <td>
                         <div className="catalog-product">
                           {product.image ? <img className="product-photo" src={product.image} alt="" /> : <div className="product-photo empty" />}
@@ -901,7 +979,7 @@ export default function ProductsPage() {
                         ['store1920', store1920],
                         ['hamody', hamody],
                       ].map(([storeId, listing]) => (
-                        <td key={storeId}>
+                        <td key={storeId} className={`store-col ${storeId}`}>
                           {listing.present ? (
                             <div className={`catalog-price ${listing.side || ''}`}>
                               <b>{money(listing.price)}</b>
@@ -922,21 +1000,22 @@ export default function ProductsPage() {
                         )}
                       </td>
                       <td>
-                        <div className="row-actions">
+                        {!editable ? (
+                          <div className="row-actions">
+                            <button className="btn tiny ghost" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>View product</button>
+                          </div>
+                        ) : <div className="row-actions">
                           <button className="btn tiny" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>
                             {product.otherStore ? 'Edit both stores' : 'Edit product'}
                           </button>
-                          <button className="btn tiny" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>
+                          <button className="btn tiny ghost" type="button" onClick={() => setEditListings(listingsFromProduct(product))}>
                             AI Auto Fill
                           </button>
                           {product.otherStore && gap != null && gap !== 0 ? (
-                            <button className="btn tiny" type="button" onClick={() => openMatchPrice(product)}>
+                            <button className="btn tiny ghost" type="button" onClick={() => openMatchPrice(product)}>
                               Make same price
                             </button>
                           ) : null}
-                          <button className="btn tiny danger" type="button" onClick={() => { setError(''); setNotice(''); setDeleteTarget(product); }}>
-                            Delete
-                          </button>
                           {product.duplicateSku ? null : !product.otherStore && product.sku ? (
                             <button className="btn tiny send" type="button" disabled={sendingKey === key} onClick={() => askToSend(product)}>
                               Send to {other.name}
@@ -944,7 +1023,7 @@ export default function ProductsPage() {
                           ) : !product.sku && !product.otherStore ? (
                             <small>Add a SKU to send it</small>
                           ) : null}
-                        </div>
+                        </div>}
                       </td>
                     </tr>
                   );
@@ -955,7 +1034,7 @@ export default function ProductsPage() {
           {data && !loading && !products.length ? <div className="loading">No products match these filters.</div> : null}
         </div>
 
-        <div className="pager">
+        <div className="pager" hidden={!data}>
           <button className="btn ghost" type="button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
           <span>Page {data?.page || 1} of {data?.totalPages || 1} · {data?.total || 0} products</span>
           <button className="btn" type="button" disabled={page >= (data?.totalPages || 1)} onClick={() => setPage((value) => value + 1)}>Next</button>
@@ -984,19 +1063,6 @@ export default function ProductsPage() {
           onSaved={(message) => {
             setNotice(message);
             setAddingProduct(false);
-            setReloadKey((value) => value + 1);
-          }}
-        />
-      ) : null}
-
-      {deleteTarget ? (
-        <DeleteProductModal
-          product={deleteTarget}
-          listings={listingsFromProduct(deleteTarget)}
-          onClose={() => setDeleteTarget(null)}
-          onDeleted={(message) => {
-            setNotice(message);
-            setDeleteTarget(null);
             setReloadKey((value) => value + 1);
           }}
         />

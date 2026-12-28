@@ -4,8 +4,9 @@ import { Fragment, useEffect, useState } from 'react';
 import Shell from '@/components/Shell';
 import FilterChips from '@/components/FilterChips';
 import DropDown from '@/components/DropDown';
+import { AirwayBillModal, fetchAirwayBills } from '@/components/CourierPanel';
 import { money, when } from '@/lib/format';
-import { MANIFEST_PRESETS, fromDubaiInput, presetRange } from '@/lib/manifestRange';
+import { MANIFEST_PRESETS, fromDubaiInput, manifestBatches, presetRange } from '@/lib/manifestRange';
 
 export default function ManifestPage() {
   const [preset, setPreset] = useState('today');
@@ -19,6 +20,8 @@ export default function ManifestPage() {
   const [excluded, setExcluded] = useState(() => new Set());
   const [downloading, setDownloading] = useState(false);
   const [reload, setReload] = useState(0);
+  const [bill, setBill] = useState(null);
+  const [billBusy, setBillBusy] = useState(false);
 
   useEffect(() => {
     const start = fromDubaiInput(range.from);
@@ -83,6 +86,7 @@ export default function ManifestPage() {
   const amount = included.reduce((sum, order) => sum + (order.amount || 0), 0);
   const pending = included.filter((order) => !order.awb).length;
   const counts = data?.counts || {};
+  const batches = manifestBatches(orders);
 
   function toggle(key) {
     setExcluded((current) => {
@@ -130,6 +134,23 @@ export default function ManifestPage() {
       setError(err.message);
     } finally {
       setDownloading(false);
+    }
+  }
+
+  async function openBills() {
+    setBillBusy(true);
+    setError('');
+    try {
+      setBill(await fetchAirwayBills(included.map((order) => ({
+        storeId: order.storeId,
+        id: order.key.slice(order.storeId.length + 1),
+        orderNumber: order.orderNumber,
+        shipment: { provider: order.provider, awb: order.awb },
+      }))));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBillBusy(false);
     }
   }
 
@@ -204,10 +225,41 @@ export default function ManifestPage() {
         <button className="btn" type="button" disabled={!included.length || downloading || loading} onClick={download}>
           {downloading ? 'Preparing Excel…' : `Download Excel (${included.length})`}
         </button>
+        <button className="btn" type="button" disabled={!included.length || billBusy || loading} onClick={openBills}>
+          {billBusy ? 'Preparing airway bills…' : `Airway bills (${included.length}) in 1 PDF`}
+        </button>
         <button className="btn ghost" type="button" disabled={!included.length || loading} onClick={() => window.print()}>Print / PDF</button>
         <button className="btn ghost" type="button" disabled={loading} onClick={refresh}>Refresh</button>
         {pending ? <span>{pending} order{pending === 1 ? '' : 's'} still waiting for an airway bill number</span> : null}
       </div>
+
+      {batches.length > 1 ? (
+        <div className="manifest-batches no-print">
+          <span>Choose by send time</span>
+          <button type="button" className={`pickup-chip ${included.length === orders.length ? 'active' : ''}`} onClick={() => toggleAll(true)}>All ({orders.length})</button>
+          <button type="button" className={`pickup-chip ${!included.length ? 'active' : ''}`} onClick={() => toggleAll(false)}>None</button>
+          {batches.map((batch) => {
+            const on = batch.orders.every((order) => !excluded.has(order.key));
+            return (
+              <button
+                key={batch.id}
+                type="button"
+                className={`pickup-chip ${on ? 'active' : ''}`}
+                onClick={() => setExcluded((current) => {
+                  const next = new Set(current);
+                  for (const order of batch.orders) {
+                    if (on) next.add(order.key);
+                    else next.delete(order.key);
+                  }
+                  return next;
+                })}
+              >
+                {when(batch.from)} · {batch.orders.length}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       {loading ? <div className="loading slim no-print">Loading sent orders…</div> : null}
 
@@ -274,6 +326,7 @@ export default function ManifestPage() {
           </table>
         ) : null}
       </div>
+      {bill ? <AirwayBillModal bill={bill} onClose={() => setBill(null)} /> : null}
     </Shell>
   );
 }

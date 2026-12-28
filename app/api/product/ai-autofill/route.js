@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isAuthenticated, unauthorized } from '@/lib/auth';
+import { authorize } from '@/lib/auth';
 import { autofillFromImage } from '@/lib/productAiAutofill';
 import { applyProductAutofill } from '@/lib/productWrite';
 
@@ -7,7 +7,8 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
 export async function POST(request) {
-  if (!(await isAuthenticated())) return unauthorized();
+  const denied = await authorize(['products', 'compare'], 'edit');
+  if (denied) return denied;
   const body = await request.json().catch(() => ({}));
   try {
     if (body?.confirm === true) {
