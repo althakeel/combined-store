@@ -7,8 +7,12 @@ import { usePathname, useRouter } from 'next/navigation';
 const LINKS = [
   { href: '/', label: 'Overview', icon: '◉' },
   { href: '/orders', label: 'Orders', icon: '▤' },
+  { href: '/manifest', label: 'Manifest', icon: '☰' },
   { href: '/products', label: 'Products', icon: '▦' },
   { href: '/compare', label: 'Compare products', icon: '⇄' },
+  { href: '/product-cost', label: 'Product cost', icon: '¤' },
+  { href: '/reports', label: 'Reports', icon: '▥', also: ['/reports/products'] },
+  { href: '/reports/orders', label: 'Orders report', icon: '▧' },
 ];
 
 export default function Shell({ title, subtitle, children }) {
@@ -36,7 +40,7 @@ export default function Shell({ title, subtitle, children }) {
         </div>
         <nav className="nav">
           {LINKS.map((link) => (
-            <Link key={link.href} href={link.href} className={pathname === link.href ? 'active' : ''}>
+            <Link key={link.href} href={link.href} className={pathname === link.href || link.also?.includes(pathname) ? 'active' : ''}>
               <span>{link.icon}</span>
               {link.label}
             </Link>

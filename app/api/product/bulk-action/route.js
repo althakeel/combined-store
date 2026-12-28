@@ -15,6 +15,11 @@ function collectTargets(rows, target) {
       seen.add(key);
       targets.push({ storeId, productId });
     };
+    if (target === 'store1920' || target === 'hamody') {
+      if (row.storeId === target) add(row.storeId, row.id);
+      else if (row.otherStore?.id) add(target, row.otherStore.id);
+      continue;
+    }
     if (target === 'row' || target === 'both') add(row.storeId, row.id);
     if (target === 'other' || target === 'both') {
       if (row.otherStore?.id) {
@@ -35,7 +40,7 @@ export async function POST(request) {
     if (body.confirm !== true) throw new Error(action === 'delete' ? 'Confirm the delete before removing products' : 'Confirm the draft before unpublishing products');
 
     const scope = body.scope === 'filtered' ? 'filtered' : 'selected';
-    const target = ['row', 'other', 'both'].includes(body.target) ? body.target : 'row';
+    const target = ['row', 'other', 'both', 'store1920', 'hamody'].includes(body.target) ? body.target : 'row';
 
     let rows = [];
     if (scope === 'filtered') {

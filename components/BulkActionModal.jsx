@@ -2,6 +2,12 @@
 
 import { useState } from 'react';
 
+const TARGETS = [
+  { value: 'both', label: 'Both stores', name: 'both stores' },
+  { value: 'store1920', label: 'Store1920 only', name: 'Store1920' },
+  { value: 'hamody', label: 'Hamody only', name: 'Hamody' },
+];
+
 export default function BulkActionModal({
   action,
   count,
@@ -12,7 +18,8 @@ export default function BulkActionModal({
   onClose,
   onDone,
 }) {
-  const [target, setTarget] = useState('row');
+  const [target, setTarget] = useState(() => (['store1920', 'hamody'].includes(filters?.store) ? filters.store : 'both'));
+  const storeLabel = TARGETS.find((item) => item.value === target).name;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const deleting = action === 'delete';
@@ -43,7 +50,6 @@ export default function BulkActionModal({
       return;
     }
     const changed = deleting ? payload.deleted : payload.drafted;
-    const storeLabel = target === 'both' ? 'both stores' : target === 'other' ? 'the other store' : 'this store listing';
     onDone?.(
       deleting
         ? `Deleted ${changed || 0} listings from ${storeLabel}.`
@@ -57,24 +63,14 @@ export default function BulkActionModal({
       <div className="send-card" role="dialog" aria-modal="true" aria-labelledby="bulk-action-title" onClick={(event) => event.stopPropagation()}>
         <p className="send-kicker">{deleting ? 'Bulk delete' : 'Bulk draft'}</p>
         <h2 id="bulk-action-title">{deleting ? `Delete ${count} products?` : `Draft ${count} products?`}</h2>
-        <p className="muted">{scopeLabel}. Choose this listing, the other store, or both stores.</p>
+        <p className="muted">{scopeLabel}. Choose which store to change.</p>
         <div className="tabs filter-chips">
-          <button type="button" className={target === 'row' ? 'active' : ''} onClick={() => setTarget('row')}>This store listing</button>
-          <button type="button" className={target === 'other' ? 'active' : ''} onClick={() => setTarget('other')}>Other store only</button>
-          <button type="button" className={target === 'both' ? 'active' : ''} onClick={() => setTarget('both')}>Both stores</button>
+          {TARGETS.map((item) => (
+            <button key={item.value} type="button" className={target === item.value ? 'active' : ''} onClick={() => setTarget(item.value)}>{item.label}</button>
+          ))}
         </div>
         <p className="send-note">
-          {deleting
-            ? target === 'both'
-              ? 'This removes the matched listings from Store1920 and Hamody.'
-              : target === 'other'
-                ? 'This removes the matching listing on the other store only.'
-                : 'This removes the selected store listing only.'
-            : target === 'both'
-              ? 'This unpublishes the matched listings on Store1920 and Hamody.'
-              : target === 'other'
-                ? 'This unpublishes the matching listing on the other store only.'
-                : 'This unpublishes the selected store listing only.'}
+          {deleting ? `This removes these products from ${storeLabel}.` : `This unpublishes these products on ${storeLabel}.`}
         </p>
         {error ? <p className="error">{error}</p> : null}
         <div className="send-actions">

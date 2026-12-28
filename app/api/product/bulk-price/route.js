@@ -15,6 +15,11 @@ function collectTargets(rows, target) {
       seen.add(key);
       targets.push({ storeId, productId, price });
     };
+    if (target === 'store1920' || target === 'hamody') {
+      if (row.storeId === target) add(row.storeId, row.id, row.price);
+      else if (row.otherStore?.id) add(target, row.otherStore.id, row.otherStore.price);
+      continue;
+    }
     if (target === 'row' || target === 'both') add(row.storeId, row.id, row.price);
     if (target === 'other' || target === 'both') {
       if (row.otherStore?.id) {
@@ -31,7 +36,7 @@ export async function POST(request) {
   const body = await request.json().catch(() => ({}));
   try {
     const scope = body.scope === 'filtered' ? 'filtered' : 'selected';
-    const target = ['row', 'other', 'both'].includes(body.target) ? body.target : 'row';
+    const target = ['row', 'other', 'both', 'store1920', 'hamody'].includes(body.target) ? body.target : 'row';
     const mode = ['set', 'increase', 'decrease'].includes(body.mode) ? body.mode : '';
     const unit = body.unit === 'percent' ? 'percent' : 'amount';
     const value = Number(body.value);

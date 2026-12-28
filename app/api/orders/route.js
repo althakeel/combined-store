@@ -25,6 +25,7 @@ export async function GET(request) {
     store: params.get('store') || 'all',
     q: params.get('q') || '',
     status: params.get('status') || 'ALL',
+    courier: params.get('courier') || 'all',
     page: params.get('page') || 1,
     limit: params.get('limit') || 20,
   });

@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import Shell from '@/components/Shell';
+import CourierPanel, { AirwayBillModal, BulkPickupModal, ShipModal, fetchAirwayBill } from '@/components/CourierPanel';
 import FilterChips from '@/components/FilterChips';
 import DropDown from '@/components/DropDown';
 import { money, statusClass, when } from '@/lib/format';
@@ -11,16 +13,83 @@ function statusLabel(value) {
   return String(value).replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+const COURIER_FILTERS = [
+  { value: 'all', label: 'All couriers' },
+  { value: 'none', label: 'Not sent to courier' },
+  { value: 'nextdrop', label: 'Next Drop' },
+  { value: 'waslah', label: 'Waslah' },
+];
+
+const orderKey = (order) => `${order.storeId}-${order.id}`;
+
 export default function OrdersPage() {
   const [store, setStore] = useState('all');
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('ALL');
+  const [courier, setCourier] = useState('all');
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [selected, setSelected] = useState(null);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-  const filtersOn = store !== 'all' || status !== 'ALL' || Boolean(search);
+  const [checked, setChecked] = useState([]);
+  const [shipOrders, setShipOrders] = useState(null);
+  const [pickupOrders, setPickupOrders] = useState(null);
+  const [bills, setBills] = useState([]);
+  const [billBusy, setBillBusy] = useState('');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const filtersOn = store !== 'all' || status !== 'ALL' || courier !== 'all' || Boolean(search);
+
+  const updateOrder = useCallback((next, message) => {
+    if (!next) return;
+    const key = orderKey(next);
+    setSelected((current) => (current && orderKey(current) === key ? next : current));
+    setData((current) => (current ? { ...current, orders: current.orders.map((row) => (orderKey(row) === key ? next : row)) } : current));
+    if (message) setNotice(message);
+  }, []);
+
+  const rows = data?.orders || [];
+  const picked = rows.filter((order) => checked.includes(orderKey(order)));
+  const shippable = picked.filter((order) => order.shipment?.canShip);
+  const labelled = picked.filter((order) => order.shipment?.labelReady);
+  const pickable = picked.filter((order) => order.shipment?.canPickup);
+
+  function toggle(order) {
+    const key = orderKey(order);
+    setChecked((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
+  }
+
+  async function openBills(orders) {
+    setError('');
+    setBillBusy(orders.length === 1 ? orderKey(orders[0]) : 'bulk');
+    const groups = {};
+    for (const order of orders) {
+      const key = `${order.storeId}:${order.shipment.provider}`;
+      (groups[key] ||= []).push(order);
+    }
+    const files = [];
+    const problems = [];
+    for (const group of Object.values(groups)) {
+      const first = group[0];
+      try {
+        const file = await fetchAirwayBill(first.storeId, group.map((order) => order.id));
+        files.push({ ...file, title: group.length === 1 ? `Order #${first.orderNumber} · ${first.shipment.awb || first.shipment.providerName}` : `${first.storeName} · ${first.shipment.providerName} · ${group.length} orders` });
+        if (first.shipment.provider === 'waslah') {
+          for (const order of group) {
+            const response = await fetch(`/api/orders/courier?storeId=${order.storeId}&orderId=${order.id}`);
+            const payload = await response.json().catch(() => ({}));
+            updateOrder(payload.order);
+          }
+        }
+      } catch (err) {
+        problems.push(err.message);
+      }
+    }
+    setBills(files);
+    setError(problems.join(' '));
+    setBillBusy('');
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -33,7 +102,8 @@ export default function OrdersPage() {
   useEffect(() => {
     let ignore = false;
     setLoading(true);
-    const params = new URLSearchParams({ store, q: search, status, page: String(page), limit: '20' });
+    setChecked([]);
+    const params = new URLSearchParams({ store, q: search, status, courier, page: String(page), limit: '20' });
     fetch(`/api/orders?${params}`)
       .then(async (response) => {
         if (response.status === 401) {
@@ -49,10 +119,10 @@ export default function OrdersPage() {
         if (!ignore) setLoading(false);
       });
     return () => { ignore = true; };
-  }, [store, search, status, page]);
+  }, [store, search, status, courier, page]);
 
   async function openOrder(order) {
-    const response = await fetch(`/api/orders?storeId=${order.storeId}&orderId=${order.id}`);
+    const response = await fetch(`/api/orders/courier?storeId=${order.storeId}&orderId=${order.id}`);
     const payload = await response.json().catch(() => ({}));
     setSelected(payload.order || order);
   }
@@ -65,7 +135,7 @@ export default function OrdersPage() {
           <input
             value={q}
             onChange={(event) => setQ(event.target.value)}
-            placeholder="Order number, customer, or phone"
+            placeholder="Order number, customer, phone, or AWB"
           />
         </label>
         <div className="order-filter-group">
@@ -92,6 +162,15 @@ export default function OrdersPage() {
             ]}
           />
         </label>
+        <label>
+          Courier
+          <DropDown
+            ariaLabel="Courier"
+            value={courier}
+            onChange={(value) => { setCourier(value); setPage(1); }}
+            options={COURIER_FILTERS}
+          />
+        </label>
         {filtersOn ? (
           <button
             className="btn ghost"
@@ -99,6 +178,7 @@ export default function OrdersPage() {
             onClick={() => {
               setStore('all');
               setStatus('ALL');
+              setCourier('all');
               setQ('');
               setSearch('');
               setPage(1);
@@ -112,6 +192,7 @@ export default function OrdersPage() {
         <p className="order-filter-note">
           Showing {store === 'all' ? 'both stores' : store === 'hamody' ? 'Hamody' : 'Store1920'}
           {status !== 'ALL' ? ` · ${statusLabel(status)}` : ''}
+          {courier !== 'all' ? ` · ${COURIER_FILTERS.find((item) => item.value === courier)?.label}` : ''}
           {search ? ` · “${search}”` : ''}
         </p>
       ) : null}
@@ -119,32 +200,82 @@ export default function OrdersPage() {
       {(data?.errors || []).map((item) => (
         <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>
       ))}
+      <div className="manifest-link">
+        <Link className="btn tiny ghost" href="/reports/orders">Orders report</Link>
+        <Link className="btn tiny ghost" href="/manifest">Today’s sent orders &amp; manifest</Link>
+      </div>
+      {notice ? <p className="courier-note good-note">{notice} <button type="button" className="link-btn" onClick={() => setNotice('')}>Dismiss</button></p> : null}
+      {error ? <p className="error">{error}</p> : null}
+      {picked.length ? (
+        <div className="bulk-bar courier-bulk">
+          <span>{picked.length} selected</span>
+          {shippable.length ? <button className="btn tiny" type="button" onClick={() => setShipOrders(shippable)}>{`Send ${shippable.length} to courier`}</button> : null}
+          {labelled.length ? <button className="btn tiny ghost" type="button" disabled={Boolean(billBusy)} onClick={() => openBills(labelled)}>{billBusy === 'bulk' ? 'Loading airway bills…' : `Airway bills (${labelled.length})`}</button> : null}
+          {pickable.length ? <button className="btn tiny ghost" type="button" onClick={() => setPickupOrders(pickable)}>{`Schedule pickup (${pickable.length})`}</button> : null}
+          {!shippable.length && !labelled.length && !pickable.length ? <span>No courier actions for these orders</span> : null}
+          <button className="btn tiny ghost" type="button" onClick={() => setChecked([])}>Clear</button>
+        </div>
+      ) : null}
       <div className="table-wrap">
         {!data ? <div className="loading">Loading orders from both stores…</div> : (
           <table>
             <thead>
               <tr>
+                <th className="check-cell">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all orders on this page"
+                    checked={rows.length > 0 && picked.length === rows.length}
+                    onChange={(event) => setChecked(event.target.checked ? rows.map(orderKey) : [])}
+                  />
+                </th>
                 <th>Store</th>
                 <th>Order</th>
                 <th>Customer</th>
                 <th>Payment</th>
                 <th>Status</th>
+                <th>Courier</th>
                 <th>Total</th>
                 <th>Date</th>
               </tr>
             </thead>
             <tbody>
-              {(data?.orders || []).map((order) => (
-                <tr key={`${order.storeId}-${order.id}`} onClick={() => openOrder(order)} style={{ cursor: 'pointer' }}>
-                  <td><span className={`pill ${order.storeId}`}>{order.storeName}</span></td>
-                  <td>#{order.orderNumber || '—'}</td>
-                  <td>{order.customer}<br /><span className="muted">{order.phone}</span></td>
-                  <td>{order.paymentMethod || '—'}<br /><span className={`status ${order.isPaid ? 'ok' : 'warn'}`}>{order.isPaid ? 'Paid' : (order.paymentStatus || 'Unpaid')}</span></td>
-                  <td><span className={`status ${statusClass(order.status)}`}>{statusLabel(order.status)}</span></td>
-                  <td>{money(order.total)}</td>
-                  <td>{when(order.createdAt)}</td>
-                </tr>
-              ))}
+              {rows.map((order) => {
+                const shipment = order.shipment || {};
+                const key = orderKey(order);
+                return (
+                  <tr key={key} onClick={() => openOrder(order)} style={{ cursor: 'pointer' }}>
+                    <td className="check-cell" onClick={(event) => event.stopPropagation()}>
+                      <input type="checkbox" aria-label={`Select order ${order.orderNumber}`} checked={checked.includes(key)} onChange={() => toggle(order)} />
+                    </td>
+                    <td><span className={`pill ${order.storeId}`}>{order.storeName}</span></td>
+                    <td>#{order.orderNumber || '—'}</td>
+                    <td>{order.customer}<br /><span className="muted">{order.phone}</span></td>
+                    <td>{order.paymentMethod || '—'}<br /><span className={`status ${order.isPaid ? 'ok' : 'warn'}`}>{order.isPaid ? 'Paid' : (order.paymentStatus || 'Unpaid')}</span></td>
+                    <td><span className={`status ${statusClass(order.status)}`}>{statusLabel(order.status)}</span></td>
+                    <td className="courier-cell">
+                      {shipment.provider ? (
+                        <>
+                          <span className={`courier-badge ${shipment.provider}`}>{shipment.providerName || 'Courier'}</span>
+                          <span className="mono">{shipment.awb || 'AWB pending'}</span>
+                          {shipment.liveStatus ? <small className="muted">{shipment.liveStatus}</small> : null}
+                        </>
+                      ) : null}
+                      {shipment.canShip ? (
+                        <button className="btn tiny" type="button" onClick={(event) => { event.stopPropagation(); setShipOrders([order]); }}>Send to courier</button>
+                      ) : null}
+                      {shipment.labelReady ? (
+                        <button className="link-btn" type="button" disabled={Boolean(billBusy)} onClick={(event) => { event.stopPropagation(); openBills([order]); }}>
+                          {billBusy === key ? 'Loading…' : 'Airway bill'}
+                        </button>
+                      ) : null}
+                      {!shipment.provider && !shipment.canShip ? <span className="muted">—</span> : null}
+                    </td>
+                    <td>{money(order.total)}</td>
+                    <td>{when(order.createdAt)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -181,7 +312,7 @@ export default function OrdersPage() {
               <div>
                 <span>Delivery</span>
                 <b>{selected.customerPickup ? 'Customer pickup' : (selected.shippingMethod || 'Delivery')}</b>
-                <small>{selected.trackingId || selected.courier || 'No tracking yet'}</small>
+                <small>{selected.shipment?.awb || selected.trackingId || selected.courier || 'No tracking yet'}</small>
               </div>
             </div>
 
@@ -189,6 +320,8 @@ export default function OrdersPage() {
               <span>Address</span>
               <p>{selected.addressLine || selected.city || 'No address saved'}</p>
             </div>
+
+            <CourierPanel key={orderKey(selected)} order={selected} onChange={updateOrder} />
 
             <div className="order-items">
               {(selected.items || []).map((item, index) => (
@@ -221,6 +354,9 @@ export default function OrdersPage() {
           </div>
         </div>
       ) : null}
+      {shipOrders ? <ShipModal orders={shipOrders} onClose={() => setShipOrders(null)} onDone={updateOrder} /> : null}
+      {pickupOrders ? <BulkPickupModal orders={pickupOrders} onClose={() => setPickupOrders(null)} onDone={updateOrder} /> : null}
+      {bills[0] ? <AirwayBillModal key={bills[0].url} bill={bills[0]} onClose={() => setBills((current) => current.slice(1))} /> : null}
     </Shell>
   );
 }

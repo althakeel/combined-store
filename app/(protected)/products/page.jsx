@@ -38,6 +38,7 @@ function snapshotProduct(product) {
     name: product.name || '',
     price: product.price,
     otherStore: product.otherStore || null,
+    duplicateSku: Boolean(product.duplicateSku),
     storeName: product.storeName,
   };
 }
@@ -61,6 +62,7 @@ function listingFor(product, storeId) {
       present: true,
       price: product.price,
       stockQuantity: product.stockQuantity,
+      published: product.published !== false,
       side: product.priceSide,
     };
   }
@@ -69,6 +71,7 @@ function listingFor(product, storeId) {
       present: true,
       price: product.otherStore.price,
       stockQuantity: product.otherStore.stockQuantity,
+      published: product.otherStore.published !== false,
       side: otherSideOf(product.priceSide),
     };
   }
@@ -118,7 +121,7 @@ export default function ProductsPage() {
   const [bulkSend, setBulkSend] = useState(null);
   const [selected, setSelected] = useState({});
   const [bulkScope, setBulkScope] = useState('selected');
-  const [bulkTarget, setBulkTarget] = useState('row');
+  const [bulkTarget, setBulkTarget] = useState('both');
   const [bulkMode, setBulkMode] = useState('set');
   const [bulkUnit, setBulkUnit] = useState('amount');
   const [bulkValue, setBulkValue] = useState('');
@@ -437,7 +440,7 @@ export default function ProductsPage() {
     const toStore = otherStoreId(fromStore);
     if (scope === 'selected') {
       const items = selectedProducts
-        .filter((product) => product.sku && product.storeId === fromStore && !product.otherStore)
+        .filter((product) => product.sku && product.storeId === fromStore && !product.otherStore && !product.duplicateSku)
         .map(sendItemFromProduct);
       if (!items.length) {
         setError(`Select ${STORE_NAMES[fromStore]} products that are missing on ${STORE_NAMES[toStore]}.`);
@@ -663,7 +666,10 @@ export default function ProductsPage() {
             <DropDown
               ariaLabel="Store"
               value={store}
-              onChange={changeFilter(setStore)}
+              onChange={(value) => {
+                changeFilter(setStore)(value);
+                setBulkTarget(value === 'all' ? 'both' : value);
+              }}
               options={[
                 { value: 'all', label: 'All stores' },
                 { value: 'store1920', label: 'Store1920' },
@@ -804,9 +810,9 @@ export default function ProductsPage() {
             value={bulkTarget}
             onChange={(value) => { setBulkTarget(value); setBulkPreview(null); }}
             options={[
-              { value: 'row', label: 'This store listing' },
-              { value: 'other', label: 'Other store only' },
               { value: 'both', label: 'Both stores' },
+              { value: 'store1920', label: 'Store1920 only' },
+              { value: 'hamody', label: 'Hamody only' },
             ]}
           />
           <DropDown
@@ -884,9 +890,9 @@ export default function ProductsPage() {
                           <div>
                             <a href={product.productUrl} target="_blank" rel="noreferrer">{product.name}</a>
                             <div className="product-meta">
-                              <span className={`pill ${product.storeId}`}>{product.storeName}</span>
                               <span>{product.sku || 'No SKU'}</span>
-                              <span className={`status ${product.published ? 'ok' : 'warn'}`}>{product.published ? 'Published' : 'Unpublished'}</span>
+                              {product.otherStore ? null : <span className={`pill ${product.storeId}`}>{product.storeName}{product.duplicateSku ? '' : ' only'}</span>}
+                              {product.duplicateSku ? <span className="status warn">Duplicate SKU</span> : null}
                             </div>
                           </div>
                         </div>
@@ -901,9 +907,10 @@ export default function ProductsPage() {
                               <b>{money(listing.price)}</b>
                               <small className={listing.stockQuantity < 20 ? 'bad' : ''}>Stock {listing.stockQuantity}</small>
                               {listing.side ? <em className={`price-tag ${listing.side}`}>{priceLabel(listing.side)}</em> : null}
+                              <span className={`status ${listing.published ? 'ok' : 'warn'}`}>{listing.published ? 'Published' : 'Unpublished'}</span>
                             </div>
                           ) : (
-                            <span className="catalog-missing">Not listed</span>
+                            <span className="catalog-missing">{product.duplicateSku ? 'Paired with another listing' : 'Not listed'}</span>
                           )}
                         </td>
                       ))}
@@ -930,11 +937,11 @@ export default function ProductsPage() {
                           <button className="btn tiny danger" type="button" onClick={() => { setError(''); setNotice(''); setDeleteTarget(product); }}>
                             Delete
                           </button>
-                          {!product.otherStore && product.sku ? (
+                          {product.duplicateSku ? null : !product.otherStore && product.sku ? (
                             <button className="btn tiny send" type="button" disabled={sendingKey === key} onClick={() => askToSend(product)}>
                               Send to {other.name}
                             </button>
-                          ) : !product.sku ? (
+                          ) : !product.sku && !product.otherStore ? (
                             <small>Add a SKU to send it</small>
                           ) : null}
                         </div>
@@ -1102,7 +1109,7 @@ export default function ProductsPage() {
               {bulkMode === 'increase' ? `Raise price by ${bulkUnit === 'percent' ? `${bulkValue}%` : money(bulkValue)}.` : null}
               {bulkMode === 'decrease' ? `Lower price by ${bulkUnit === 'percent' ? `${bulkValue}%` : money(bulkValue)}.` : null}
               {' '}
-              {bulkTarget === 'both' ? 'Both stores.' : bulkTarget === 'other' ? 'Other store only.' : 'This store listing only.'}
+              {bulkTarget === 'both' ? 'Both stores.' : `${STORE_NAMES[bulkTarget]} only.`}
             </p>
             <div className="bulk-samples">
               {(bulkPreview.samples || []).map((sample) => (
