@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Shell from '@/components/Shell';
+import ExportExcel from '@/components/ExportExcel';
 import { useCanEdit } from '@/components/Access';
 import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import FilterChips from '@/components/FilterChips';
@@ -346,7 +347,8 @@ export default function ProductCostPage() {
   const filtersOn = store !== 'all' || filter !== 'all' || brand || supplier || q;
 
   return (
-    <Shell title="Product cost" subtitle="Set what each product costs you. Reports use this to work out profit.">
+    <Shell title="Product cost" subtitle="Set what each product costs you. Reports use this to work out profit." actions={<ExportExcel kind="cost" filters={{ store, filter, brand, supplier, q: search }} count={data?.total} disabled={loading || !data?.total} onError={setError} />}>
+
       <LoadProgress progress={progress} />
       <div className="stats report-stats">
         <div className="stat blue"><span>Store listings</span><b>{stats?.products ?? '—'}</b></div>
@@ -390,6 +392,7 @@ export default function ProductCostPage() {
           <>
             <span>{selected.size} selected</span>
             <button className="btn" type="button" onClick={() => setEditing([...selected.values()])}>Set cost for selected</button>
+            <ExportExcel kind="cost" filters={{ store, filter, brand, supplier, q: search }} selected={[...selected.keys()]} onError={setError} />
             <button className="btn ghost" type="button" onClick={() => setSelected(new Map())}>Clear</button>
           </>
         ) : null}

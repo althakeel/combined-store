@@ -17,6 +17,7 @@ export async function GET(request) {
     priceCompare: params.get('priceCompare') || 'all',
     belowKind: params.get('belowKind') || '',
     belowAmount: params.get('belowAmount') || '',
+    category: params.get('category') || '',
   };
   if (params.get('keys') === '1') {
     const data = await listFilteredProductKeys(filters);

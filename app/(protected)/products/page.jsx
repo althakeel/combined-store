@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import StockSync, { useStockSync } from '@/components/StockSync';
 import Shell from '@/components/Shell';
+import ExportExcel from '@/components/ExportExcel';
 import useHubSearch from '@/components/useHubSearch';
 import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
 import { useCanEdit } from '@/components/Access';
 import BulkActionModal from '@/components/BulkActionModal';
+import BulkCategoryModal, { NO_CATEGORY, categoryOptions } from '@/components/BulkCategoryModal';
 import MatchPriceModal from '@/components/MatchPriceModal';
 import AutofillModal from '@/components/AutofillModal';
 import DropDown from '@/components/DropDown';
@@ -105,6 +107,9 @@ export default function ProductsPage() {
   const [store, setStore] = useState('all');
   const [q, setQ] = useState('');
   const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+  const [categories, setCategories] = useState([]);
+  const [editCategories, setEditCategories] = useState(false);
   const [stock, setStock] = useState('all');
   const [published, setPublished] = useState('all');
   const [priceCompare, setPriceCompare] = useState('all');
@@ -165,6 +170,7 @@ export default function ProductsPage() {
     return new URLSearchParams({
       store,
       q: search,
+      category,
       stock,
       published,
       priceCompare,
@@ -178,6 +184,7 @@ export default function ProductsPage() {
     return {
       store,
       q: search,
+      category,
       stock,
       published,
       priceCompare,
@@ -185,6 +192,14 @@ export default function ProductsPage() {
       belowAmount: belowSearch,
     };
   }
+
+  useEffect(() => {
+    if (!ready) return;
+    fetch('/api/product/bulk-category')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => { if (payload?.categories) setCategories(payload.categories); })
+      .catch(() => {});
+  }, [ready]);
 
   const { progress, load: loadWithProgress, fail: failProgress } = useLoadProgress();
 
@@ -212,7 +227,7 @@ export default function ProductsPage() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [ready, store, search, stock, published, priceCompare, belowKind, belowSearch, page, reloadKey, loadWithProgress, failProgress]);
+  }, [ready, store, search, category, stock, published, priceCompare, belowKind, belowSearch, page, reloadKey, loadWithProgress, failProgress]);
 
   useEffect(() => {
     function refresh() {
@@ -240,7 +255,7 @@ export default function ProductsPage() {
     } catch {
       // The next stock change refreshes again.
     }
-  }, loading || Boolean(editListings || addingProduct || bulkAction || matchPrice || autofill || pending || bulkSend || bulkSaving));
+  }, loading || Boolean(editListings || addingProduct || bulkAction || editCategories || matchPrice || autofill || pending || bulkSend || bulkSaving));
 
   const products = data?.products || [];
   const selectedProducts = useMemo(
@@ -601,7 +616,7 @@ export default function ProductsPage() {
     setReloadKey((value) => value + 1);
   }
 
-  const filtersOn = store !== 'all' || priceCompare !== 'all' || stock !== 'all' || published !== 'all' || Boolean(q) || belowAmount !== '';
+  const filtersOn = store !== 'all' || Boolean(category) || priceCompare !== 'all' || stock !== 'all' || published !== 'all' || Boolean(q) || belowAmount !== '';
   const pendingOther = pending ? otherStoreOf(pending.storeId) : null;
   const bulkCountLabel = bulkScope === 'filtered'
     ? `${data?.total || 0} products in this filter`
@@ -690,6 +705,7 @@ export default function ProductsPage() {
       actions={(
         <>
           <StockSync status={stockSync} />
+          <ExportExcel kind="products" filters={currentFilters()} count={data?.total} disabled={loading || !data?.total} onError={setError} />
           {editable ? <>
           <button className={`btn ghost ${toolPanel === 'send' ? 'is-on' : ''}`} type="button" aria-expanded={toolPanel === 'send'} onClick={() => setToolPanel((value) => (value === 'send' ? '' : 'send'))}>
             Send products
@@ -721,6 +737,17 @@ export default function ProductsPage() {
                 { value: 'store1920', label: 'Store1920' },
                 { value: 'hamody', label: 'Hamody' },
               ]}
+            />
+          </label>
+          <label>
+            Category
+            <DropDown
+              ariaLabel="Category"
+              menuWidth={280}
+              searchable
+              value={category}
+              onChange={changeFilter(setCategory)}
+              options={[{ value: '', label: 'All categories' }, NO_CATEGORY, ...categoryOptions(categories)]}
             />
           </label>
           <label>
@@ -797,6 +824,7 @@ export default function ProductsPage() {
                 setStore('all');
                 setBulkTarget('both');
                 setPriceCompare('all');
+                setCategory('');
                 setStock('all');
                 setPublished('all');
                 setBelowKind('stock');
@@ -860,6 +888,9 @@ export default function ProductsPage() {
               Clear selection
             </button>
           ) : null}
+          {selectedProducts.length ? (
+            <ExportExcel kind="products" selected={selectedProducts.map((product) => ({ storeId: product.storeId, productId: product.productId || product.id }))} onError={setError} />
+          ) : null}
           <span className="bulk-count">{bulkCountLabel}</span>
           <span className="bulk-sep" />
           <DropDown
@@ -872,6 +903,7 @@ export default function ProductsPage() {
             ]}
           />
           <button className="btn ghost" type="button" onClick={() => openBulkAction('draft')}>Draft</button>
+          <button className="btn ghost" type="button" onClick={() => { setError(''); setNotice(''); setEditCategories(true); }}>Edit categories</button>
           <button className="btn ghost" type="button" onClick={openBulkMatchPrice}>Make same price</button>
           <button className="btn ghost" type="button" onClick={openBulkAutofill}>AI Auto Fill</button>
           <button className={`btn ghost ${toolPanel === 'price' ? 'is-on' : ''}`} type="button" aria-expanded={toolPanel === 'price'} onClick={() => setToolPanel((value) => (value === 'price' ? '' : 'price'))}>
@@ -969,6 +1001,12 @@ export default function ProductsPage() {
                             <a href={product.productUrl} target="_blank" rel="noreferrer">{product.name}</a>
                             <div className="product-meta">
                               <span>{product.sku || 'No SKU'}</span>
+                              {product.categoryNames ? (
+                                <span className="product-category" title={product.categoryNames.join(', ')}>
+                                  {product.categoryNames.slice(0, 2).join(', ') || 'No category'}
+                                  {product.categoryNames.length > 2 ? ` +${product.categoryNames.length - 2}` : ''}
+                                </span>
+                              ) : null}
                               {product.otherStore ? null : <span className={`pill ${product.storeId}`}>{product.storeName}{product.duplicateSku ? '' : ' only'}</span>}
                               {product.duplicateSku ? <span className="status warn">Duplicate SKU</span> : null}
                             </div>
@@ -1107,6 +1145,24 @@ export default function ProductsPage() {
             setNotice(message);
             if (payload?.errors?.length) setError(`${payload.errors.length} prices could not be matched.`);
             setMatchPrice(null);
+            setSelected({});
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {editCategories ? (
+        <BulkCategoryModal
+          categories={categories}
+          scope={bulkScope}
+          items={selectedProducts.map((product) => ({ storeId: product.storeId, productId: product.productId || product.id }))}
+          filters={currentFilters()}
+          filteredCount={data?.total || 0}
+          onClose={() => setEditCategories(false)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.warnings?.length) setError(payload.warnings.join(' '));
+            setEditCategories(false);
             setSelected({});
             setReloadKey((value) => value + 1);
           }}

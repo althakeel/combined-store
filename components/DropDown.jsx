@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-function useMenuPosition(open, buttonRef) {
+function useMenuPosition(open, buttonRef, minWidth = 180) {
   const [box, setBox] = useState(null);
 
   useEffect(() => {
@@ -18,8 +18,8 @@ function useMenuPosition(open, buttonRef) {
       const openUp = spaceBelow < 160 && spaceAbove > spaceBelow;
       const maxHeight = Math.max(140, Math.min(280, openUp ? spaceAbove : spaceBelow));
       setBox({
-        left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 180) - 8)),
-        width: Math.max(rect.width, 180),
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, minWidth) - 8)),
+        width: Math.max(rect.width, minWidth),
         top: openUp ? undefined : rect.bottom + gap,
         bottom: openUp ? window.innerHeight - rect.top + gap : undefined,
         maxHeight,
@@ -33,7 +33,7 @@ function useMenuPosition(open, buttonRef) {
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [open, buttonRef]);
+  }, [open, buttonRef, minWidth]);
 
   return box;
 }
@@ -65,12 +65,13 @@ export default function DropDown({
   searchable = false,
   disabled = false,
   ariaLabel,
+  menuWidth,
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const buttonRef = useRef(null);
   const menuRef = useRef(null);
-  const box = useMenuPosition(open, buttonRef);
+  const box = useMenuPosition(open, buttonRef, menuWidth);
   const menuId = useId();
   useDismiss(open, setOpen, buttonRef, menuRef);
 

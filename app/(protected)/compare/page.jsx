@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import StockSync, { useStockSync } from '@/components/StockSync';
 import Shell from '@/components/Shell';
+import ExportExcel from '@/components/ExportExcel';
 import FilterChips from '@/components/FilterChips';
 import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
@@ -23,6 +24,7 @@ const FILTERS = [
   ['all', 'All SKUs'],
   ['both', 'On both stores'],
   ['missing', 'Missing on one store'],
+  ['same', 'Same price'],
   ['price', 'Price mismatch'],
   ['stock', 'Stock mismatch'],
   ['details', 'Details mismatch'],
@@ -383,7 +385,10 @@ export default function ComparePage() {
   }
 
   return (
-    <Shell title="Compare products" subtitle="Match by SKU, edit price and details, and send a missing product to the other store in one click." actions={<StockSync status={stockSync} />}>
+    <Shell title="Compare products" subtitle="Match by SKU, edit price and details, and send a missing product to the other store in one click." actions={<>
+        <StockSync status={stockSync} />
+        <ExportExcel kind="compare" filters={{ q: search, match }} count={data?.total} disabled={loading || !data?.total} onError={setError} />
+      </>}>
       <LoadProgress progress={progress} />
       <div className="stats stats-6">
         {STAT_CARDS.map((card) => {
@@ -424,7 +429,7 @@ export default function ComparePage() {
             ]}
           />
         ) : null}
-        {priceDiffs.length && !detailsView ? (
+        {priceDiffs.length && !detailsView && match !== 'same' ? (
           <FilterChips
             value={match.startsWith('price') ? priceGapValue : ''}
             onChange={(value) => { setMatch(value); setPage(1); }}
@@ -489,6 +494,7 @@ export default function ComparePage() {
                 Make same price{selectedPrices.length ? ` (${selectedPrices.length})` : ''}
               </button>
               <button className="btn send" type="button" onClick={openBulkSend}>Send selected to other store</button>
+              <ExportExcel kind="compare" selected={selectedRows.map((row) => row.sku)} onError={setError} />
             </>
           ) : null}
         </div>

@@ -56,6 +56,7 @@ export async function POST(request) {
         priceCompare: body.filters?.priceCompare || 'all',
         belowKind: body.filters?.belowKind || '',
         belowAmount: body.filters?.belowAmount || '',
+        category: body.filters?.category || '',
       });
       rows = listed.products;
     } else {
