@@ -69,10 +69,10 @@ export default function AutofillModal({
     <div className="send-overlay" onClick={() => { if (!running) onClose?.(); }}>
       <div className="send-card" role="dialog" aria-modal="true" aria-labelledby="autofill-title" onClick={(event) => event.stopPropagation()}>
         <p className="send-kicker">AI Auto Fill</p>
-        <h2 id="autofill-title">Fill product details from the image</h2>
+        <h2 id="autofill-title">Fill product details from the images</h2>
         <p className="muted">{countLabel || `${products.length} selected products`}</p>
         <p className="send-note">
-          AI reads each product image and writes English and Arabic name, description, specs, and SEO. SKU, price, and stock stay the same. Existing titles and descriptions can be replaced.
+          AI reads up to 12 images of each product and writes English and Arabic name, description, specs, and SEO. SKU, price, and stock stay the same. Existing titles and descriptions can be replaced.
         </p>
         <div className="tabs filter-chips">
           <button type="button" className={target === 'both' ? 'active' : ''} disabled={running} onClick={() => setTarget('both')}>Both stores</button>

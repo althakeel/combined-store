@@ -226,7 +226,7 @@ export default function ManifestPage() {
           {downloading ? 'Preparing Excel…' : `Download Excel (${included.length})`}
         </button>
         <button className="btn" type="button" disabled={!included.length || billBusy || loading} onClick={openBills}>
-          {billBusy ? 'Preparing airway bills…' : `Airway bills (${included.length}) in 1 PDF`}
+          {billBusy ? (included.length > 40 ? 'Queueing airway bills…' : 'Preparing airway bills…') : `Airway bills (${included.length}) in 1 PDF`}
         </button>
         <button className="btn ghost" type="button" disabled={!included.length || loading} onClick={() => window.print()}>Print / PDF</button>
         <button className="btn ghost" type="button" disabled={loading} onClick={refresh}>Refresh</button>

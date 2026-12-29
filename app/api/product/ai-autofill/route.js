@@ -20,6 +20,7 @@ export async function POST(request) {
 
     const autofill = await autofillFromImage({
       imageUrl: body?.imageUrl || '',
+      imageUrls: Array.isArray(body?.imageUrls) ? body.imageUrls : [],
       additionalContext: body?.additionalContext || '',
       includeArabic: body?.includeArabic !== false,
       categoryNames: Array.isArray(body?.categoryNames) ? body.categoryNames : [],

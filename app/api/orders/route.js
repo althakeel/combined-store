@@ -24,6 +24,7 @@ export async function GET(request) {
     courier: params.get('courier') || 'all',
     from: params.get('from') || '',
     to: params.get('to') || '',
+    duplicates: params.get('duplicates') || '',
     page: params.get('page') || 1,
     limit: params.get('limit') || 20,
     onProgress,

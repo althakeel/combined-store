@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { forbidden, getCurrentUser, unauthorized } from '@/lib/auth';
-import { getMember, inviteMember, listMembers, removeMember, updateMember } from '@/lib/team';
+import { createMember, getMember, inviteMember, listMembers, removeMember, updateMember } from '@/lib/team';
 import { inviteLink, sendInvite } from '@/lib/inviteMail';
 
 export const dynamic = 'force-dynamic';
@@ -35,7 +35,15 @@ export async function POST(request) {
     let member;
     let mail = null;
     let link = '';
-    if (body.action === 'invite') {
+    if (body.action === 'create') {
+      member = await createMember(body, user.email);
+      if (member.requireEmailVerification) {
+        mail = { sent: true, verification: true };
+      } else if (body.sendEmail && member.email && !member.email.endsWith('@users.stores.althakeel.com')) {
+        link = inviteLink(request, member.email);
+        mail = await sendInvite(member, link, user.email);
+      }
+    } else if (body.action === 'invite') {
       member = await inviteMember(body, user.email);
       link = inviteLink(request, member.email);
       if (body.sendEmail !== false) mail = await sendInvite(member, link, user.email);

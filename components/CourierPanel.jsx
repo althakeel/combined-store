@@ -361,13 +361,13 @@ export function ManifestPicker({ initial = [], onClose, onOrderChange }) {
           {busy === 'manifest' ? 'Preparing manifest…' : `Download manifest (${selected.length})`}
         </button>
         <button className="btn" type="button" disabled={Boolean(busy) || !selected.length} onClick={() => download('bills')}>
-          {busy === 'bills' ? 'Preparing airway bills…' : `Airway bills (${selected.length}) in 1 PDF`}
+          {busy === 'bills' ? (selected.length > 40 ? 'Queueing airway bills…' : 'Preparing airway bills…') : `Airway bills (${selected.length}) in 1 PDF`}
         </button>
       </div>
       <div className="send-actions">
         <button className="btn ghost" type="button" disabled={Boolean(busy)} onClick={onClose}>Close</button>
         <button className="btn ghost" type="button" disabled={Boolean(busy) || !selected.length} onClick={() => download('both')}>
-          {busy === 'both' ? 'Preparing both…' : 'Manifest + airway bills'}
+          {busy === 'both' ? (selected.length > 40 ? 'Queueing both…' : 'Preparing both…') : 'Manifest + airway bills'}
         </button>
       </div>
       {bill ? <AirwayBillModal bill={bill} onClose={() => setBill(null)} /> : null}

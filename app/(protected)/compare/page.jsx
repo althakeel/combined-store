@@ -8,6 +8,8 @@ import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
 import { useCanEdit } from '@/components/Access';
 import MatchPriceModal from '@/components/MatchPriceModal';
+import MergeDetailsModal from '@/components/MergeDetailsModal';
+import { detailLabel } from '@/lib/detailGroups';
 import DropDown from '@/components/DropDown';
 import LoadProgress, { useLoadProgress } from '@/components/LoadProgress';
 import { money } from '@/lib/format';
@@ -16,6 +18,42 @@ import { previewSend, sendInBatches } from '@/lib/sendClient';
 
 const EMPTY_RULE = { mode: 'keep', unit: 'percent', value: '' };
 const STORE_NAMES = { store1920: 'Store1920', hamody: 'Hamody' };
+
+const FILTERS = [
+  ['all', 'All SKUs'],
+  ['both', 'On both stores'],
+  ['missing', 'Missing on one store'],
+  ['price', 'Price mismatch'],
+  ['stock', 'Stock mismatch'],
+  ['details', 'Details mismatch'],
+  ['store1920', 'Only Store1920'],
+  ['hamody', 'Only Hamody'],
+];
+
+const STAT_CARDS = [
+  { match: 'both', key: 'both', label: 'Same SKU on both', tone: 'teal' },
+  { match: 'price', key: 'priceMismatch', label: 'Price different', tone: 'violet' },
+  { match: 'details', key: 'detailsMismatch', label: 'Details different', tone: 'pink' },
+  { match: 'store1920', key: 'onlyStore1920', label: 'Only Store1920', tone: 'orange' },
+  { match: 'hamody', key: 'onlyHamody', label: 'Only Hamody', tone: 'blue' },
+  { match: 'missing', key: 'missing', label: 'Missing on one store', tone: 'pink' },
+];
+
+function snapshot(row) {
+  const side = (value) => (value ? { id: value.id, price: value.price, brand: value.brand } : null);
+  return {
+    sku: row.sku,
+    name: row.name,
+    both: row.both,
+    onlyStore1920: row.onlyStore1920,
+    onlyHamody: row.onlyHamody,
+    priceMismatch: row.priceMismatch,
+    variantOnly: Boolean(row.variantOnly),
+    details: row.details || [],
+    store1920: side(row.store1920),
+    hamody: side(row.hamody),
+  };
+}
 
 function sendItemFromRow(row) {
   const fromStore = row.onlyStore1920 ? 'store1920' : 'hamody';
@@ -46,7 +84,9 @@ export default function ComparePage() {
   const [error, setError] = useState('');
   const [editListings, setEditListings] = useState(null);
   const [addingProduct, setAddingProduct] = useState(false);
-  const [matchRow, setMatchRow] = useState(null);
+  const [matchPrice, setMatchPrice] = useState(null);
+  const [mergeRows, setMergeRows] = useState(null);
+  const [selectingAll, setSelectingAll] = useState(false);
   const [copyingSku, setCopyingSku] = useState('');
   const [pending, setPending] = useState(null);
   const [bulkSend, setBulkSend] = useState(null);
@@ -107,12 +147,26 @@ export default function ComparePage() {
     } catch {
       // The next stock change refreshes again.
     }
-  }, loading || Boolean(editListings || addingProduct || matchRow || pending || bulkSend));
+  }, loading || Boolean(editListings || addingProduct || matchPrice || mergeRows || pending || bulkSend));
 
   const stats = data?.stats;
   const rows = data?.rows || [];
   const priceDiffs = data?.priceDiffs || [];
+  const detailDiffs = data?.detailDiffs || [];
+  const counts = data?.counts;
   const priceGapValue = match.startsWith('price:') ? match : 'price';
+  const detailsView = match === 'details' || match.startsWith('details:');
+  const focusGroup = match.startsWith('details:') ? match.slice(8) : '';
+  const currentPage = data?.page || page;
+  const selectedRows = Object.values(selected);
+  const pageSelected = rows.length > 0 && rows.every((row) => selected[row.sku]);
+  const selectedDetails = selectedRows.filter((row) => row.both && row.details?.length);
+  const selectedPrices = selectedRows.filter((row) => row.both && row.priceMismatch && !row.variantOnly);
+
+  function reload() {
+    setForceRefresh(true);
+    setReloadKey((value) => value + 1);
+  }
 
   function openEditor(row) {
     const listings = [];
@@ -155,6 +209,7 @@ export default function ComparePage() {
       const result = payload.result || {};
       const toName = STORE_NAMES[item.toStore];
       setPending(null);
+      setSelected({});
       setNotice(
         result.published
           ? `Sent ${copyOptions.targetSku || item.sku} to ${toName} at ${money(result.price)}.`
@@ -169,12 +224,76 @@ export default function ComparePage() {
     }
   }
 
-  function toggleRow(sku) {
-    setSelected((current) => ({ ...current, [sku]: !current[sku] }));
+  function toggleRow(row) {
+    setSelected((current) => {
+      const next = { ...current };
+      if (next[row.sku]) delete next[row.sku];
+      else next[row.sku] = snapshot(row);
+      return next;
+    });
+  }
+
+  function togglePage() {
+    setSelected((current) => {
+      const next = { ...current };
+      for (const row of rows) {
+        if (pageSelected) delete next[row.sku];
+        else next[row.sku] = snapshot(row);
+      }
+      return next;
+    });
+  }
+
+  async function selectAllFiltered() {
+    setSelectingAll(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({ q: search, match, keys: '1' });
+      const response = await fetch(`/api/compare?${params}`);
+      if (response.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Could not select products in this filter');
+      const next = {};
+      for (const row of payload.items || []) next[row.sku] = row;
+      setSelected(next);
+    } catch (err) {
+      setError(err.message || 'Could not select products in this filter');
+    } finally {
+      setSelectingAll(false);
+    }
+  }
+
+  function openMerge(list) {
+    if (!list.length) {
+      setError('Select products whose details are different on the two stores.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setMergeRows(list);
+  }
+
+  function openMatchPrice(list) {
+    if (!list.length) {
+      setError('Select products with a different price on the two stores.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    const one = list.length === 1 ? list[0] : null;
+    setMatchPrice({
+      title: one ? `Make ${one.name || one.sku} the same price` : 'Make selected prices the same',
+      items: list.map((row) => ({ storeId: 'store1920', productId: row.store1920.id })),
+      countLabel: one ? `${one.sku || 'No SKU'} · Choose which store price to keep.` : `${list.length} selected products. Choose which store price to keep.`,
+      defaultSource: one && Number(one.hamody?.price) > Number(one.store1920?.price) ? 'hamody' : 'store1920',
+    });
   }
 
   function openBulkSend() {
-    const items = rows.filter((row) => selected[row.sku] && (row.onlyStore1920 || row.onlyHamody)).map(sendItemFromRow);
+    const items = selectedRows.filter((row) => (row.onlyStore1920 || row.onlyHamody) && !row.variantOnly).map(sendItemFromRow);
     if (!items.length) {
       setError('Select products that exist on only one store.');
       return;
@@ -266,28 +385,46 @@ export default function ComparePage() {
   return (
     <Shell title="Compare products" subtitle="Match by SKU, edit price and details, and send a missing product to the other store in one click." actions={<StockSync status={stockSync} />}>
       <LoadProgress progress={progress} />
-      <div className="stats stats-5">
-        <div className="stat teal"><span>Same SKU on both</span><b>{stats?.both ?? '—'}</b></div>
-        <div className="stat violet"><span>Price different</span><b>{stats?.priceMismatch ?? '—'}</b></div>
-        <div className="stat orange"><span>Only Store1920</span><b>{stats?.onlyStore1920 ?? '—'}</b></div>
-        <div className="stat blue"><span>Only Hamody</span><b>{stats?.onlyHamody ?? '—'}</b></div>
-        <div className="stat pink"><span>Missing on one store</span><b>{stats?.missing ?? '—'}</b></div>
+      <div className="stats stats-6">
+        {STAT_CARDS.map((card) => {
+          const active = match.split(':')[0] === card.match;
+          return (
+            <button
+              key={card.match}
+              type="button"
+              className={`stat stat-filter ${card.tone}${active ? ' active' : ''}`}
+              aria-pressed={active}
+              onClick={() => { setMatch(active ? 'all' : card.match); setQ(''); setSearch(''); setPage(1); }}
+            >
+              <span>{card.label}</span>
+              <b>{stats?.[card.key] ?? '—'}</b>
+            </button>
+          );
+        })}
       </div>
       <div className="toolbar filters">
         <FilterChips
-          value={match.startsWith('price') ? 'price' : match}
+          value={match.split(':')[0]}
           onChange={(value) => { setMatch(value); setPage(1); }}
-          options={[
-            { value: 'all', label: 'All SKUs' },
-            { value: 'both', label: 'On both stores' },
-            { value: 'missing', label: 'Missing on one store' },
-            { value: 'price', label: 'Price mismatch' },
-            { value: 'stock', label: 'Stock mismatch' },
-            { value: 'store1920', label: 'Only Store1920' },
-            { value: 'hamody', label: 'Only Hamody' },
-          ]}
+          options={FILTERS.map(([value, label]) => ({
+            value,
+            label: counts && (value !== 'details' || data.detailsReady) ? `${label} · ${counts[value] ?? 0}` : label,
+          }))}
         />
-        {priceDiffs.length ? (
+        {detailsView && (detailDiffs.length || focusGroup) ? (
+          <FilterChips
+            value={match}
+            onChange={(value) => { setMatch(value); setPage(1); }}
+            options={[
+              { value: 'details', label: `Any detail · ${counts?.details ?? 0}` },
+              ...detailDiffs.map((item) => ({ value: `details:${item.key}`, label: `${item.label} · ${item.count}` })),
+              ...(focusGroup && !detailDiffs.some((item) => item.key === focusGroup)
+                ? [{ value: match, label: `${detailLabel(focusGroup)} · 0` }]
+                : []),
+            ]}
+          />
+        ) : null}
+        {priceDiffs.length && !detailsView ? (
           <FilterChips
             value={match.startsWith('price') ? priceGapValue : ''}
             onChange={(value) => { setMatch(value); setPage(1); }}
@@ -300,7 +437,7 @@ export default function ComparePage() {
             ]}
           />
         ) : null}
-        <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search SKU or product name" />
+        <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search SKU, variant SKU or product name" />
         {editable ? <div className="send-bar-row">
           <label>
             From
@@ -315,7 +452,6 @@ export default function ComparePage() {
             />
           </label>
           <span>to {STORE_NAMES[otherStoreId(sendFromStore)]}</span>
-          <button className="btn send" type="button" onClick={openBulkSend}>Send selected to other store</button>
           <button className="btn send" type="button" disabled={copyingSku === 'preview'} onClick={() => openStoreSend('missing')}>
             {copyingSku === 'preview' ? 'Checking…' : 'Send missing from this store'}
           </button>
@@ -332,12 +468,41 @@ export default function ComparePage() {
       {(data?.errors || []).map((item) => (
         <p className="error" key={item.storeId}>{item.storeId}: {item.error}</p>
       ))}
+      {editable && data ? (
+        <div className={`catalog-actions compare-actions ${selectedRows.length ? 'has-selection' : ''}`}>
+          <label className="bulk-check">
+            <input type="checkbox" checked={pageSelected} disabled={!rows.length} onChange={togglePage} />
+            Select this page
+          </label>
+          <button className="btn ghost" type="button" disabled={selectingAll || !data.total} onClick={selectAllFiltered}>
+            {selectingAll ? 'Selecting…' : `Select all ${data.total || 0} in this filter`}
+          </button>
+          {selectedRows.length ? (
+            <>
+              <button className="btn ghost" type="button" onClick={() => setSelected({})}>Clear selection</button>
+              <span className="bulk-count">{selectedRows.length} selected</span>
+              <span className="bulk-sep" />
+              <button className="btn" type="button" disabled={!selectedDetails.length} onClick={() => openMerge(selectedDetails)}>
+                Merge details{selectedDetails.length ? ` (${selectedDetails.length})` : ''}
+              </button>
+              <button className="btn ghost" type="button" disabled={!selectedPrices.length} onClick={() => openMatchPrice(selectedPrices)}>
+                Make same price{selectedPrices.length ? ` (${selectedPrices.length})` : ''}
+              </button>
+              <button className="btn send" type="button" onClick={openBulkSend}>Send selected to other store</button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
       <div className="table-wrap" hidden={!data && loading}>
         {!data && loading ? null : (
         <table>
           <thead>
             <tr>
-              <th></th>
+              <th>
+                {editable ? (
+                  <input type="checkbox" className="compare-check" aria-label="Select all products on this page" checked={pageSelected} disabled={!rows.length} onChange={togglePage} />
+                ) : null}
+              </th>
               <th>SKU</th>
               <th>Product</th>
               <th>Store1920</th>
@@ -348,18 +513,34 @@ export default function ComparePage() {
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.sku}>
+              <tr key={row.sku} className={selected[row.sku] ? 'compare-picked' : undefined}>
                 <td>
-                  {editable && (row.onlyStore1920 || row.onlyHamody) ? (
-                    <input type="checkbox" checked={Boolean(selected[row.sku])} onChange={() => toggleRow(row.sku)} />
+                  {editable ? (
+                    <input type="checkbox" className="compare-check" aria-label={`Select ${row.sku}`} checked={Boolean(selected[row.sku])} onChange={() => toggleRow(row)} />
                   ) : null}
                 </td>
-                <td>{row.sku}</td>
+                <td>
+                  {row.sku}
+                  {row.variantOnly ? <div className="variant-note">No main SKU on {STORE_NAMES[row.store1920 && !row.store1920.sku ? 'store1920' : 'hamody']}</div> : null}
+                </td>
                 <td>
                   {row.store1920?.image || row.hamody?.image
                     ? <img className="thumb" src={row.store1920?.image || row.hamody?.image} alt="" />
                     : null}
                   <div>{row.name}</div>
+                  {row.variants?.length ? (
+                    <ul className="variant-hits">
+                      {row.variants.slice(0, 6).map((variant) => (
+                        <li key={variant.sku}>
+                          <b>{variant.sku}</b>{variant.label && variant.label !== variant.sku ? ` · ${variant.label}` : ''}
+                          <span>
+                            {['store1920', 'hamody'].filter((id) => variant[id]).map((id) => `${STORE_NAMES[id]} ${money(variant[id].price)}, stock ${variant[id].stock}`).join(' | ')}
+                          </span>
+                        </li>
+                      ))}
+                      {row.variants.length > 6 ? <li>+{row.variants.length - 6} more variants</li> : null}
+                    </ul>
+                  ) : null}
                 </td>
                 <td>
                   {row.store1920
@@ -380,6 +561,13 @@ export default function ComparePage() {
                       <div className={row.stockMismatch ? 'bad' : 'good'}>
                         Stock {row.stockDiff === 0 ? 'same' : row.stockDiff}
                       </div>
+                      {data.detailsReady ? (
+                        <div className={row.details?.length ? 'bad' : 'good'} title={(row.details || []).map(detailLabel).join(', ')}>
+                          Details {row.details?.length
+                            ? `different: ${row.details.slice(0, 3).map(detailLabel).join(', ')}${row.details.length > 3 ? ` +${row.details.length - 3}` : ''}`
+                            : 'same'}
+                        </div>
+                      ) : null}
                     </>
                   ) : <span className="status warn">Only one store</span>}
                 </td>
@@ -388,12 +576,20 @@ export default function ComparePage() {
                     <button className={`btn tiny${editable ? '' : ' ghost'}`} type="button" onClick={() => openEditor(row)}>
                       {!editable ? 'View product' : row.store1920 && row.hamody ? 'Edit both stores' : 'Edit product'}
                     </button>
-                    {editable && row.both && row.priceMismatch ? (
-                      <button className="btn tiny ghost" type="button" onClick={() => { setError(''); setNotice(''); setMatchRow(row); }}>
+                    {row.both && row.details?.length ? (
+                      <button className="btn tiny ghost" type="button" onClick={() => openMerge([snapshot(row)])}>
+                        {editable ? 'Merge details' : 'See differences'}
+                      </button>
+                    ) : null}
+                    {editable && row.both && row.priceMismatch && !row.variantOnly ? (
+                      <button className="btn tiny ghost" type="button" onClick={() => openMatchPrice([row])}>
                         Make same price
                       </button>
                     ) : null}
-                    {editable && (row.onlyStore1920 || row.onlyHamody) ? (
+                    {editable && (row.onlyStore1920 || row.onlyHamody) && row.variantOnly ? (
+                      <small className="muted">Add a main SKU to send it</small>
+                    ) : null}
+                    {editable && (row.onlyStore1920 || row.onlyHamody) && !row.variantOnly ? (
                       <button className="btn tiny send" type="button" disabled={copyingSku === row.sku} onClick={() => copyRow(row)}>
                         {copyingSku === row.sku ? 'Sending…' : row.onlyStore1920 ? 'Send to Hamody' : 'Send to Store1920'}
                       </button>
@@ -407,9 +603,9 @@ export default function ComparePage() {
         )}
       </div>
       <div className="pager" hidden={!data}>
-        <button className="btn" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
+        <button className="btn" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
         <span>Page {data?.page || 1} of {data?.totalPages || 1} · {data?.total || 0} SKUs</span>
-        <button className="btn" disabled={page >= (data?.totalPages || 1)} onClick={() => setPage((value) => value + 1)}>Next</button>
+        <button className="btn" disabled={currentPage >= (data?.totalPages || 1)} onClick={() => setPage(currentPage + 1)}>Next</button>
       </div>
 
       {editListings ? (
@@ -419,6 +615,7 @@ export default function ComparePage() {
           onSaved={(message) => {
             setNotice(message);
             setEditListings(null);
+            setSelected({});
             setForceRefresh(true);
             setReloadKey((value) => value + 1);
           }}
@@ -438,20 +635,39 @@ export default function ComparePage() {
         />
       ) : null}
 
-      {matchRow ? (
+      {matchPrice ? (
         <MatchPriceModal
-          title={`Make ${matchRow.name || matchRow.sku} the same price`}
-          items={[{ storeId: 'store1920', productId: matchRow.store1920.id }]}
+          title={matchPrice.title}
+          items={matchPrice.items}
           scope="selected"
-          countLabel={`${matchRow.sku || 'No SKU'} · Choose which store price to keep.`}
-          defaultSource={Number(matchRow.hamody?.price) > Number(matchRow.store1920?.price) ? 'hamody' : 'store1920'}
-          onClose={() => setMatchRow(null)}
+          countLabel={matchPrice.countLabel}
+          defaultSource={matchPrice.defaultSource}
+          onClose={() => setMatchPrice(null)}
           onDone={(message, payload) => {
             setNotice(message);
             if (payload?.errors?.length) setError(`${payload.errors.length} prices could not be matched.`);
-            setMatchRow(null);
-            setForceRefresh(true);
-            setReloadKey((value) => value + 1);
+            setMatchPrice(null);
+            setSelected({});
+            reload();
+          }}
+        />
+      ) : null}
+
+      {mergeRows ? (
+        <MergeDetailsModal
+          rows={mergeRows}
+          editable={editable}
+          focusGroup={mergeRows.some((row) => row.details?.includes(focusGroup)) ? focusGroup : ''}
+          onClose={() => setMergeRows(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) {
+              const first = payload.errors[0];
+              setError(`Some details could not be merged (${payload.errors.length}): ${first.sku ? `${first.sku}: ` : ''}${first.error}`);
+            }
+            setMergeRows(null);
+            setSelected({});
+            reload();
           }}
         />
       ) : null}

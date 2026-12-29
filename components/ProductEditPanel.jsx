@@ -3,7 +3,10 @@
 import { useEffect, useRef, useState } from 'react';
 import APlusEditor from '@/components/APlusEditor';
 import { useCanEdit } from '@/components/Access';
+import BundleEditor, { isPack, selectionOf } from '@/components/BundleEditor';
 import DropDown, { MultiDropDown } from '@/components/DropDown';
+import MediaGallery from '@/components/MediaGallery';
+import SpecRows from '@/components/SpecRows';
 import { money } from '@/lib/format';
 
 const STORE_NAMES = { store1920: 'Store1920', hamody: 'Hamody' };
@@ -11,8 +14,7 @@ const SECTIONS = [
   ['basics', 'Basics'],
   ['media', 'Media'],
   ['pricing', 'Pricing'],
-  ['english', 'English'],
-  ['arabic', 'Arabic'],
+  ['description', 'Description'],
   ['specs', 'Specs'],
   ['aplus', 'A+ Content'],
   ['seo', 'SEO'],
@@ -20,6 +22,20 @@ const SECTIONS = [
   ['variants', 'Variants'],
   ['bundle', 'Bundle'],
 ];
+const ARABIC_OF = Object.fromEntries([
+  ['name', 'name'],
+  ['brand', 'brand'],
+  ['shortDescription', 'description'],
+  ['shortDescription2', 'description'],
+  ['aboutThisItemTitle', 'title'],
+  ['description', 'description'],
+  ['descriptionTabTitle', 'title'],
+  ['specificationTabTitle', 'title'],
+  ['specTableTitle', 'title'],
+  ['specTableRowsText', 'specs'],
+  ['seoH1', 'name'],
+].map(([key, kind]) => [key, { key, kind, arabic: key.endsWith('Text') ? key.replace(/Text$/, 'ArText') : `${key}Ar` }]));
+const DESCRIPTION_KEYS = ['shortDescription', 'shortDescription2', 'aboutThisItemTitle', 'description', 'descriptionTabTitle', 'specificationTabTitle'];
 const COUNTRIES = [
   ['AE', 'UAE'],
   ['SA', 'Saudi Arabia'],
@@ -61,12 +77,15 @@ function clipboardMediaFiles(clipboardData) {
 function plainText(value) {
   return String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<\/t[hd]>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
@@ -124,6 +143,48 @@ function matchCategorySlugs(suggestedNames, categoryOptions) {
   return Array.from(new Set(scored.map((item) => item.slug))).slice(0, 3);
 }
 
+function categoryParents(options) {
+  const byId = new Map(options.map((item) => [item.id, item]));
+  const parents = new Map();
+  for (const item of options) {
+    if (!item.slug) continue;
+    const chain = [];
+    const seen = new Set([item.id]);
+    let parent = byId.get(item.parentId);
+    while (parent && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      if (parent.slug) chain.push(parent.slug);
+      parent = byId.get(parent.parentId);
+    }
+    parents.set(item.slug, chain);
+  }
+  return parents;
+}
+
+function withParents(slugs, parents, allowed) {
+  const out = [...new Set(slugs)];
+  for (const slug of slugs) {
+    for (const parent of parents.get(slug) || []) {
+      if (allowed.has(parent) && !out.includes(parent)) out.push(parent);
+    }
+  }
+  return out;
+}
+
+function nextCategories(current, next, parents, allowed) {
+  const ancestors = (slug) => parents.get(slug) || [];
+  const removed = current.filter((slug) => !next.includes(slug));
+  let result = next.filter((slug) => !removed.some((gone) => ancestors(slug).includes(gone)));
+  for (const gone of removed) {
+    for (const parent of ancestors(gone)) {
+      const siblings = result.some((slug) => slug !== parent && ancestors(slug).includes(parent));
+      if (siblings) break;
+      result = result.filter((slug) => slug !== parent);
+    }
+  }
+  return withParents(result, parents, allowed);
+}
+
 function joinUnique(current, incoming) {
   const existing = String(current || '').split(',').map((item) => item.trim()).filter(Boolean);
   const next = Array.isArray(incoming) ? incoming.map((item) => String(item || '').trim()).filter(Boolean) : [];
@@ -164,6 +225,7 @@ function formFromProduct(product) {
     brand: product?.brand || '',
     brandAr: product?.brandAr || '',
     sku: product?.sku || '',
+    loadedSku: product?.sku || '',
     barcode: product?.barcode || '',
     supplierName: product?.supplierName || '',
     categorySlugs: product?.categorySlugs || [],
@@ -245,14 +307,42 @@ function formFromProduct(product) {
     imageUrls: Array.isArray(product?.imageUrls) ? product.imageUrls : [],
     variants: Array.isArray(product?.variants) ? product.variants : [],
     bulkPricing: Array.isArray(product?.bulkPricing) ? product.bulkPricing : [],
-    enableFBT: Boolean(product?.enableFBT),
+    enableFBT: Boolean(product?.enableFBT && product?.fbtProducts?.length),
     fbtProducts: Array.isArray(product?.fbtProducts) ? product.fbtProducts : [],
     fbtPricingMode: product?.fbtPricingMode || 'none',
     fbtBundlePrice: product?.fbtBundlePrice === '' || product?.fbtBundlePrice == null ? '' : String(product.fbtBundlePrice),
     fbtBundleDiscount: product?.fbtBundleDiscount === '' || product?.fbtBundleDiscount == null ? '' : String(product.fbtBundleDiscount),
     fbtSyncMainPrice: Boolean(product?.fbtSyncMainPrice),
-    showArabic: hasArabic(product),
   };
+}
+
+function syncPackSkus(form) {
+  const sku = String(form.sku || '').trim();
+  const before = String(form.loadedSku || '').trim();
+  if (!sku) return form.variants;
+  return form.variants.map((variant) => {
+    if (!isPack(variant)) return variant;
+    const current = String(variant.sku || '').trim();
+    if (!current || (before && before !== sku && current === before)) return { ...variant, sku };
+    return variant;
+  });
+}
+
+function followImageSlots(form, images) {
+  return form.variants.map((variant) => {
+    const slot = Number(variant?.options?.imageSlot);
+    if (!(slot > 0)) return variant;
+    const options = { ...variant.options };
+    const source = form.images[slot - 1];
+    let next = options.image ? images.indexOf(options.image) : -1;
+    if (next < 0 && source != null) next = images.indexOf(source);
+    if (next >= 0) options.imageSlot = typeof variant.options.imageSlot === 'number' ? next + 1 : String(next + 1);
+    else {
+      delete options.imageSlot;
+      delete options.image;
+    }
+    return { ...variant, options };
+  });
 }
 
 function payloadFromForm(form) {
@@ -328,7 +418,7 @@ function payloadFromForm(form) {
     seoDescription: form.seoDescription,
     seoKeywords: form.seoKeywords.split(',').map((tag) => tag.trim()).filter(Boolean),
     images: form.images,
-    variants: form.variants,
+    variants: syncPackSkus(form),
     bulkPricing: form.variants.some((variant) => variant?.options?.bundleQty != null && variant.options.bundleQty !== '')
       ? form.variants
         .filter((variant) => variant?.options?.bundleQty != null && variant.options.bundleQty !== '')
@@ -349,6 +439,7 @@ function payloadFromForm(form) {
   };
 }
 
+
 export default function ProductEditPanel({ listings, create = false, onClose, onSaved }) {
   const editable = useCanEdit();
   const listingKey = (listings || []).map((item) => `${item.storeId}:${item.productId}`).join('|');
@@ -362,11 +453,12 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef(null);
-  const [translating, setTranslating] = useState('');
+  const scrollRef = useRef(null);
+  const loadRef = useRef(0);
+  const [translating, setTranslating] = useState({});
+  const [translateNote, setTranslateNote] = useState({});
   const [error, setError] = useState('');
-  const [fbtQuery, setFbtQuery] = useState('');
-  const [fbtResults, setFbtResults] = useState([]);
-  const [fbtSearching, setFbtSearching] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiNote, setAiNote] = useState('');
   const [aiStatus, setAiStatus] = useState('');
@@ -374,6 +466,9 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
   useEffect(() => {
     let ignore = false;
     const available = (listings || []).filter((item) => item?.storeId && item?.productId);
+    loadRef.current += 1;
+    setTranslating({});
+    setTranslateNote({});
     async function load() {
       setLoading(true);
       setError('');
@@ -425,116 +520,222 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
     return () => { ignore = true; };
   }, [listingKey, create]);
 
+  useEffect(() => {
+    scrollRef.current?.scrollTo?.({ top: 0 });
+  }, [section]);
+
   function setField(patch) {
     setForm((current) => ({ ...current, ...patch }));
   }
 
-  useEffect(() => {
-    if (section !== 'bundle' || !form.enableFBT) return undefined;
-    if (fbtQuery.trim().length < 2) {
-      setFbtResults([]);
-      setFbtSearching(false);
-      return undefined;
-    }
-    const timer = setTimeout(async () => {
-      setFbtSearching(true);
-      const exclude = details[source]?.id || '';
-      const response = await fetch(`/api/product/search?store=${source}&q=${encodeURIComponent(fbtQuery)}&exclude=${exclude}`);
-      const payload = await response.json().catch(() => ({}));
-      setFbtSearching(false);
-      if (response.ok) setFbtResults(payload.products || []);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [section, form.enableFBT, fbtQuery, source, details]);
-
-  function bundleVariantIndexes() {
-    return form.variants
-      .map((variant, index) => ({ variant, index }))
-      .filter(({ variant }) => variant?.options?.bundleQty != null && variant.options.bundleQty !== '');
-  }
-
-  function bulkOnlyPacks() {
-    const indexes = bundleVariantIndexes();
-    return indexes.length > 0 && indexes.every(({ variant }) => {
-      const options = variant?.options || {};
-      return !String(options.color || '').trim() && !String(options.size || '').trim();
-    });
-  }
-
-  function addBundlePack() {
-    const nextQty = (bulkOnlyPacks() ? bundleVariantIndexes().length : form.bulkPricing.length) + 1;
-    const label = nextQty === 1 ? 'Buy 1' : `Bundle of ${nextQty}`;
-    if (bulkOnlyPacks()) {
-      setField({
-        variants: [...form.variants, {
-          sku: `${String(form.sku || 'SKU').trim()}-B${nextQty}`,
-          title: label,
-          price: form.price || '',
-          AED: form.compareAt || '',
-          stock: form.stockQuantity || 0,
-          options: { bundleQty: nextQty, bundleTitle: label, tag: '' },
-        }],
-      });
-      return;
-    }
-    setField({
-      bulkPricing: [...form.bulkPricing, { qty: nextQty, price: form.price || '', AED: form.compareAt || '', label, tag: '' }],
-    });
-  }
-
   function loadFrom(storeId) {
-    if (!details[storeId]) return;
+    if (!details[storeId] || storeId === source) return;
+    loadRef.current += 1;
+    setTranslating({});
+    setTranslateNote({});
+    setError('');
     setSource(storeId);
     setForm(formFromProduct(details[storeId]));
   }
 
-  async function translateField(englishKey, arabicKey, kind) {
-    const english = String(form[englishKey] || '').trim();
-    if (!english) {
-      setError(kind === 'name' ? 'Enter the English product name first.' : 'Enter the English text first.');
+  async function translate(keys, batch = '') {
+    const fields = keys.map((key) => ARABIC_OF[key]).filter((field) => String(form[field.key] || '').trim());
+    const ids = batch ? [batch, ...fields.map((field) => field.arabic)] : keys.map((key) => ARABIC_OF[key].arabic);
+    if (!fields.length) {
+      setTranslateNote((notes) => ({ ...notes, [ids[0]]: 'Enter the English text first.' }));
       return;
     }
-    setTranslating(arabicKey);
-    setError('');
-    const response = await fetch('/api/translate-arabic', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: english, kind }),
+    const token = loadRef.current;
+    const busy = Object.fromEntries(ids.map((id) => [id, true]));
+    setTranslating((current) => ({ ...current, ...busy }));
+    setTranslateNote((current) => ({ ...current, ...Object.fromEntries(ids.map((id) => [id, ''])) }));
+    const body = Object.fromEntries(fields.map((field) => {
+      let text = form[field.key];
+      if (field.kind === 'description' && form[`${field.key}Html`] != null) {
+        text = keepHtml(form[field.key], form[`${field.key}Plain`], form[`${field.key}Html`]) || text;
+      }
+      if (field.kind === 'specs') text = rowsToText(textToRows(text));
+      return [field.arabic, { text, kind: field.kind }];
+    }));
+    let failure = '';
+    let translations = null;
+    try {
+      const response = await fetch('/api/translate-arabic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: body }),
+      });
+      if (response.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok && payload.translations) translations = payload.translations;
+      else failure = payload.error || 'Could not translate to Arabic';
+    } catch {
+      failure = 'Could not reach the translator. Try again.';
+    }
+    if (token !== loadRef.current) return;
+    setTranslating((current) => {
+      const next = { ...current };
+      ids.forEach((id) => delete next[id]);
+      return next;
     });
-    if (response.status === 401) {
-      window.location.href = '/login';
+    if (!translations) {
+      setTranslateNote((notes) => ({ ...notes, [ids[0]]: failure }));
       return;
     }
-    const payload = await response.json().catch(() => ({}));
-    setTranslating('');
-    if (!response.ok || !payload.arabic) {
-      setError(payload.error || 'Could not translate to Arabic');
-      return;
+    const patch = {};
+    for (const field of fields) {
+      const value = translations[field.arabic];
+      if (!value) continue;
+      if (field.kind === 'description') {
+        const plain = plainText(value);
+        patch[field.arabic] = plain;
+        patch[`${field.arabic}Plain`] = plain;
+        patch[`${field.arabic}Html`] = value;
+      } else {
+        patch[field.arabic] = value;
+      }
     }
-    setField({ [arabicKey]: payload.arabic, showArabic: true });
+    setField(patch);
+  }
+
+  function translateButton(key) {
+    const field = ARABIC_OF[key];
+    const busy = Boolean(translating[field.arabic]);
+    return (
+      <button type="button" className="pe-translate" disabled={loading || saving || busy} aria-busy={busy} onClick={() => translate([key])}>
+        {busy ? 'Translating…' : 'Translate to Arabic'}
+      </button>
+    );
+  }
+
+  function noteFor(id) {
+    return translateNote[id] ? <p className="pe-bad pe-note" role="alert">{translateNote[id]}</p> : null;
+  }
+
+  function textInput(key, { rows, placeholder, rtl, props } = {}) {
+    const shared = {
+      value: form[key] ?? '',
+      placeholder,
+      dir: rtl ? 'rtl' : undefined,
+      lang: rtl ? 'ar' : undefined,
+      onChange: (event) => setField({ [key]: event.target.value }),
+      ...props,
+    };
+    return rows ? <textarea rows={rows} {...shared} /> : <input {...shared} />;
+  }
+
+  function field(key, label, options = {}) {
+    return (
+      <label className={`pe-field${options.wide ? ' wide' : ''}`}>
+        <span>{label}{options.required ? <em className="pe-req">*</em> : null}{options.count ? <small className={String(form[key] || '').length > options.count ? 'over' : ''}>{String(form[key] || '').length}/{options.count}</small> : null}</span>
+        {textInput(key, options)}
+      </label>
+    );
+  }
+
+  function pair(key, label, options = {}) {
+    const { arabic, kind } = ARABIC_OF[key];
+    const inputId = `pe-${key}`;
+    return (
+      <div className="pe-pair" key={key}>
+        <div className="pe-pair-head">
+          <label htmlFor={inputId}><span>{label}{options.required ? <em className="pe-req">*</em> : null}</span></label>
+          <span className="pe-lang" lang="ar">العربية</span>
+          {translateButton(key)}
+        </div>
+        <div className="pe-pair-body">
+          {kind === 'specs' ? (
+            <>
+              <SpecRows value={form[key]} editable={editable} onChange={(value) => setField({ [key]: value })} />
+              <SpecRows rtl value={form[arabic]} editable={editable} onChange={(value) => setField({ [arabic]: value })} />
+            </>
+          ) : (
+            <>
+              {textInput(key, { ...options, props: { id: inputId, ...options.props } })}
+              {textInput(arabic, {
+                rows: options.rows,
+                rtl: true,
+                placeholder: 'بالعربية',
+                props: { 'aria-label': `${label} (Arabic)` },
+              })}
+            </>
+          )}
+        </div>
+        {noteFor(arabic)}
+      </div>
+    );
+  }
+
+  function check(key, label) {
+    return <label className={`check pe-check${form[key] ? ' on' : ''}`} key={key}><input type="checkbox" checked={Boolean(form[key])} onChange={(event) => setField({ [key]: event.target.checked })} /> {label}</label>;
+  }
+
+  function setPrice(key, arabicKey, value) {
+    setForm((current) => {
+      const linked = !current[arabicKey] || current[arabicKey] === arabicPrice(current[key]);
+      return { ...current, [key]: value, ...(linked && (current[arabicKey] || create) ? { [arabicKey]: arabicPrice(value) } : {}) };
+    });
+  }
+
+  function pricePair(key, arabicKey, label, required) {
+    const formatted = arabicPrice(form[key]);
+    const stale = formatted && form[arabicKey] && form[arabicKey] !== formatted;
+    return (
+      <div className="pe-pair">
+        <div className="pe-pair-head">
+          <label htmlFor={`pe-${key}`}><span>{label} (AED){required ? <em className="pe-req">*</em> : null}</span></label>
+          <span className="pe-lang" lang="ar">العربية</span>
+          <button type="button" className="pe-translate" onClick={() => {
+            if (!formatted) {
+              setTranslateNote((notes) => ({ ...notes, [arabicKey]: `Enter the ${label.toLowerCase()} first.` }));
+              return;
+            }
+            setTranslateNote((notes) => ({ ...notes, [arabicKey]: '' }));
+            setField({ [arabicKey]: formatted });
+          }}>Translate to Arabic</button>
+        </div>
+        <div className="pe-pair-body">
+          <input id={`pe-${key}`} type="number" min="0" step="any" value={form[key]} onChange={(event) => setPrice(key, arabicKey, event.target.value)} />
+          <input dir="rtl" lang="ar" aria-label={`${label} (Arabic)`} placeholder="بالعربية" value={form[arabicKey]} onChange={(event) => setField({ [arabicKey]: event.target.value })} />
+        </div>
+        {noteFor(arabicKey) || (stale ? <p className="pe-hint">Arabic price differs from {formatted}.</p> : null)}
+      </div>
+    );
   }
 
   async function runAutofill() {
-    const imageUrl = (form.imageUrls || []).find((url) => String(url || '').trim())
-      || (form.images || []).find((url) => /^https?:\/\//i.test(String(url || '')));
-    if (!imageUrl) {
+    const gallery = (form.imageUrls || []).filter((url) => String(url || '').trim());
+    const imageUrls = [...new Set((gallery.length ? gallery : form.images || [])
+      .map((url) => String(url || '').trim())
+      .filter((url) => /^https?:\/\//i.test(url) && !/\.(mp4|webm|mov|m4v|avi)(\?|#|$)/i.test(url)))];
+    if (!imageUrls.length) {
       setError('Upload at least one product image before AI auto-fill.');
       setSection('media');
       return;
     }
+    const count = Math.min(imageUrls.length, 12);
     setAiLoading(true);
-    setAiStatus('AI is reading the product image…');
+    setAiStatus(count === 1 ? 'AI is reading the product image…' : `AI is reading ${count} product images…`);
     setError('');
     const response = await fetch('/api/product/ai-autofill', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        imageUrl,
+        imageUrls,
         additionalContext: aiNote,
         includeArabic: true,
         categoryNames: categoryOptions.map((item) => item.name).filter(Boolean),
       }),
-    });
+    }).catch(() => null);
+    if (!response) {
+      setAiLoading(false);
+      setAiStatus('');
+      setError('Could not reach AI auto-fill. Try again.');
+      return;
+    }
     if (response.status === 401) {
       window.location.href = '/login';
       return;
@@ -548,7 +749,7 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
     }
     const descriptionHtml = payload.description || form.descriptionHtml;
     const descriptionArHtml = payload.descriptionAr || form.descriptionArHtml;
-    const matched = matchCategorySlugs(payload.suggestedCategories, categoryOptions);
+    const matched = withParents(matchCategorySlugs(payload.suggestedCategories, categoryOptions), parentsBySlug, allowedSlugs);
     setForm((prev) => ({
       ...prev,
       name: payload.name || prev.name,
@@ -592,23 +793,10 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
       priceAr: prev.priceAr || arabicPrice(prev.price),
       AEDAr: prev.AEDAr || arabicPrice(prev.compareAt),
       categorySlugs: matched.length ? matched : prev.categorySlugs,
-      showArabic: true,
     }));
     setSection('basics');
-    setAiStatus(`Auto-filled with ${payload.provider === 'openai' ? 'OpenAI' : 'Gemini AI'}. Review the details, then save. SKU, price, and stock were left unchanged.`);
-  }
-
-  function TranslateButton({ englishKey, arabicKey, kind }) {
-    return (
-      <button
-        type="button"
-        className="btn ghost tiny"
-        disabled={loading || saving || Boolean(translating)}
-        onClick={() => translateField(englishKey, arabicKey, kind)}
-      >
-        {translating === arabicKey ? 'Translating…' : 'Translate to Arabic'}
-      </button>
-    );
+    const used = payload.imageCount || count;
+    setAiStatus(`Auto-filled from ${used} ${used === 1 ? 'image' : 'images'} with ${payload.provider === 'openai' ? 'OpenAI' : 'Gemini AI'}. Review the details, then save. SKU, price, and stock were left unchanged.`);
   }
 
   function chooseTarget(next) {
@@ -628,8 +816,6 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
     setUploading(true);
     setError('');
     try {
-      const images = [...form.images];
-      const imageUrls = [...form.imageUrls];
       for (const file of files) {
         const body = new FormData();
         body.append('storeId', source);
@@ -641,10 +827,8 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
         }
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || !payload.url) throw new Error(payload.error || 'Could not upload image');
-        images.push(payload.url);
-        imageUrls.push(payload.displayUrl || payload.url);
+        setForm((current) => ({ ...current, images: [...current.images, payload.url], imageUrls: [...current.imageUrls, payload.displayUrl || payload.url] }));
       }
-      setField({ images, imageUrls });
     } catch (uploadError) {
       setError(uploadError?.message || 'Could not upload image');
     } finally {
@@ -674,35 +858,41 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
   const categoryOptions = create && target === 'both'
     ? (details.store1920?.categoryOptions || []).filter((item) => item.slug && hamodySlugs.has(item.slug))
     : storeCategoryOptions;
+  const treeOptions = create && target === 'both' ? (details.store1920?.categoryOptions || []) : storeCategoryOptions;
+  const parentsBySlug = categoryParents(treeOptions);
+  const allowedSlugs = new Set(categoryOptions.map((item) => item.slug).filter(Boolean));
+  const categoryNames = new Map(treeOptions.map((item) => [item.slug, item.name]));
+  const selectedCategories = withParents(form?.categorySlugs || [], parentsBySlug, allowedSlugs);
   const supplierOptions = create && target === 'both'
     ? [...new Set([...(details.store1920?.supplierOptions || []), ...(details.hamody?.supplierOptions || [])])].sort((a, b) => a.localeCompare(b))
     : (details[optionStore]?.supplierOptions || []);
 
+  function invalid(message, where) {
+    setError(message);
+    setSection(where);
+  }
+
   async function save(event) {
     event.preventDefault();
-    if (!form.name.trim()) {
-      setError('Product name is required.');
-      return;
+    if (!form.name.trim()) return invalid('Product name is required.', 'basics');
+    const packs = form.variants.filter(isPack);
+    if (packs.some((variant) => !(Number(variant.price) > 0))) return invalid('Enter a price for every bundle pack.', 'bundle');
+    const seen = new Set();
+    for (const variant of packs) {
+      const key = `${Number(variant.options.bundleQty)}|${selectionOf(variant.options)}`;
+      if (seen.has(key)) return invalid('Two bundle packs have the same quantity.', 'bundle');
+      seen.add(key);
+    }
+    if (form.enableFBT) {
+      if (!form.fbtProducts.length) return invalid('Add at least one bought-together product, or turn it off.', 'bundle');
+      if (form.fbtPricingMode === 'fixed' && !(Number(form.fbtBundlePrice) > 0)) return invalid('Enter a total price for the bundle.', 'bundle');
+      if (form.fbtPricingMode === 'percent' && !(Number(form.fbtBundleDiscount) > 0 && Number(form.fbtBundleDiscount) <= 100)) return invalid('Enter a bundle discount between 1 and 100%.', 'bundle');
     }
     if (create) {
-      if (!form.sku.trim()) {
-        setError('SKU is required.');
-        return;
-      }
-      if (!form.categorySlugs.length) {
-        setError('Choose at least one category.');
-        return;
-      }
-      if (!(Number(form.price) > 0)) {
-        setError('Enter a sale price.');
-        setSection('pricing');
-        return;
-      }
-      if (!form.images.length) {
-        setError('Add at least one product image.');
-        setSection('media');
-        return;
-      }
+      if (!form.sku.trim()) return invalid('SKU is required.', 'basics');
+      if (!form.categorySlugs.length) return invalid('Choose at least one category.', 'basics');
+      if (!(Number(form.price) > 0)) return invalid('Enter a sale price.', 'pricing');
+      if (!form.images.length) return invalid('Add at least one product image.', 'media');
       const stores = target === 'both' ? ['store1920', 'hamody'] : [target];
       setSaving(true);
       setError('');
@@ -715,10 +905,10 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
           applyStoreSpecific: true,
           ...payloadFromForm(form),
         }),
-      });
-      const payload = await response.json().catch(() => ({}));
+      }).catch(() => null);
+      const payload = response ? await response.json().catch(() => ({})) : {};
       setSaving(false);
-      if (!response.ok) {
+      if (!response?.ok) {
         setError(payload.error || 'Could not add product');
         return;
       }
@@ -743,10 +933,10 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
         applyStoreSpecific: target !== 'both',
         ...payloadFromForm(form),
       }),
-    });
-    const payload = await response.json().catch(() => ({}));
+    }).catch(() => null);
+    const payload = response ? await response.json().catch(() => ({})) : {};
     setSaving(false);
-    if (!response.ok) {
+    if (!response?.ok) {
       setError(payload.error || 'Could not save product');
       return;
     }
@@ -755,616 +945,472 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
   }
 
   const image = form.imageUrls[0] || details[source]?.image || '';
+  const listed = ['store1920', 'hamody'].filter((storeId) => create || details[storeId]?.id);
+  const bothListed = Boolean(details.store1920?.id && details.hamody?.id);
   const pricesDiffer = details.store1920 && details.hamody && Number(details.store1920.price) !== Number(details.hamody.price);
   const arabicDiffer = details.store1920 && details.hamody && String(details.store1920.nameAr || '') !== String(details.hamody.nameAr || '');
+  const price = Number(form.price) || 0;
+  const regular = Number(form.compareAt) || 0;
+  const cost = Number(form.costPrice) || 0;
+  const packCount = form.variants.filter(isPack).length || form.bulkPricing.length;
+  const missingArabic = Object.values(ARABIC_OF).filter((item) => String(form[item.key] || '').trim() && !String(form[item.arabic] || '').trim());
+  const sectionStatus = {
+    media: form.images.length || '',
+    variants: form.variants.length || '',
+    bundle: packCount || (form.enableFBT ? form.fbtProducts.length : ''),
+  };
+  const requiredMissing = create ? {
+    basics: !form.name.trim() || !form.sku.trim() || !form.categorySlugs.length,
+    media: !form.images.length,
+    pricing: !(price > 0),
+  } : { basics: !form.name.trim() };
+  const sectionIndex = SECTIONS.findIndex(([id]) => id === section);
+  const title = create ? 'Add product' : editable ? 'Edit product' : 'View product';
+  const updateVariant = (index, patch) => setForm((current) => ({ ...current, variants: current.variants.map((item, i) => (i === index ? { ...item, ...patch } : item)) }));
+  const numberProps = { type: 'number', step: 'any', min: '0' };
 
   return (
-    <div className="edit-popup" onClick={() => { if (!saving) onClose?.(); }}>
-      <form className={`panel edit-panel edit-panel-full${editable ? '' : ' read-only'}`} role="dialog" aria-modal="true" aria-labelledby="edit-product-title" onClick={(event) => event.stopPropagation()} onSubmit={editable ? save : (event) => event.preventDefault()}>
-        <div className="edit-head">
-          {image ? <img src={image} alt="" /> : <div className="edit-photo empty" />}
-          <div>
-            <p className="send-kicker">Product details</p>
-            <h2 id="edit-product-title">{create ? 'Add product' : editable ? 'Edit product' : 'View product'}</h2>
-            <p className="muted">{create ? 'Choose both stores, Store1920 only, or Hamody only.' : `${form.sku || 'No SKU'} · Store1920 and Hamody fields, including Arabic.`}</p>
+    <div className="edit-popup pe-popup">
+      <form
+        className={`panel edit-panel edit-panel-full pe${editable ? '' : ' read-only'}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-product-title"
+        noValidate
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && event.target.tagName === 'INPUT' && event.target.type !== 'checkbox') event.preventDefault();
+        }}
+        onSubmit={editable ? save : (event) => event.preventDefault()}
+      >
+        <header className="pe-head">
+          {image ? <img src={image} alt="" /> : <div className="pe-photo" />}
+          <div className="pe-head-text">
+            <h2 id="edit-product-title">{title}{form.sku ? <span>{form.sku}</span> : null}</h2>
+            <p title={form.name}>{form.name || (create ? 'Fill in the basics, add photos and set a price.' : 'No product name')}</p>
           </div>
-          <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>Close</button>
-        </div>
-        {loading ? <p className="muted">{create ? 'Loading categories…' : 'Loading product details…'}</p> : null}
-        {error ? <p className="error">{error}</p> : null}
+          {editable ? <button type="button" className={`btn ghost pe-ai-toggle${aiOpen ? ' active' : ''}`} aria-expanded={aiOpen} onClick={() => {
+            setAiOpen((open) => !open);
+            scrollRef.current?.scrollTo?.({ top: 0 });
+          }}>✦ AI Auto Fill</button> : null}
+          <button type="button" className="pe-icon pe-close" aria-label="Close" disabled={saving} onClick={onClose}>×</button>
+        </header>
 
-        <div className="edit-stores">
-          {['store1920', 'hamody'].map((storeId) => {
-            const selected = create
-              ? target === 'both' || target === storeId
-              : Boolean(details[storeId]?.id) && (target === 'both' || target === storeId);
-            return create ? (
-              <button
-                key={storeId}
-                type="button"
-                className={`edit-store ${selected ? 'active' : 'idle'}`}
-                aria-pressed={selected}
-                onClick={() => chooseTarget(storeId)}
-              >
-                <span className="edit-store-top">
-                  <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
-                  <em>{selected ? 'Selected' : 'Not selected'}</em>
-                </span>
-                <small>{selected ? 'This product will be added here' : 'Click to add only here'}</small>
-              </button>
-            ) : details[storeId]?.id ? (
-              <button
-                key={storeId}
-                type="button"
-                className={`edit-store ${selected ? 'active' : 'idle'} ${source === storeId ? 'loaded' : ''}`}
-                aria-pressed={selected}
-                onClick={() => {
-                  loadFrom(storeId);
-                  if (target !== 'both') chooseTarget(storeId);
-                }}
-              >
-                <span className="edit-store-top">
-                  <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
-                  <em>{selected ? (source === storeId ? 'Selected · showing' : 'Selected') : 'Not selected'}</em>
-                </span>
-                <b>{money(details[storeId].price)}</b>
-                <small>Stock {details[storeId].stockQuantity} · Cost {money(details[storeId].costPrice)}</small>
-                <small>{hasArabic(details[storeId]) ? 'Arabic details saved' : 'No Arabic name yet'}</small>
-              </button>
-            ) : (
-              <div key={storeId} className="edit-store missing">
-                <span className="edit-store-top">
-                  <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
-                  <em>Not listed</em>
-                </span>
-                <small>Not listed</small>
+        <div className="pe-body">
+          <aside className="pe-side">
+            {!create && !loading ? (
+              <div className="pe-stores">
+                <span className="pe-side-label">Showing details from</span>
+                {['store1920', 'hamody'].map((storeId) => (details[storeId]?.id ? (
+                  <button key={storeId} type="button" className={`pe-store${source === storeId ? ' active' : ''}`} aria-pressed={source === storeId} onClick={() => loadFrom(storeId)} title={`Load ${STORE_NAMES[storeId]} details`}>
+                    <span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span>
+                    <b>{money(details[storeId].price)}</b>
+                    <small>Stock {details[storeId].stockQuantity}{hasArabic(details[storeId]) ? '' : ' · No Arabic'}</small>
+                  </button>
+                ) : (
+                  <div key={storeId} className="pe-store missing"><span className={`pill ${storeId}`}>{STORE_NAMES[storeId]}</span><small>Not listed</small></div>
+                )))}
               </div>
-            );
-          })}
-        </div>
-        {editable ? <>
-        <p className="edit-choice">
-          {target === 'both'
-            ? (create ? 'Selected: both stores.' : 'Selected: save both stores.')
-            : `Selected: ${STORE_NAMES[target]} only.`}
-        </p>
-        {create && target === 'both' ? <p className="send-note">Both stores get the same SKU, price, stock, Arabic, and details. Categories shown are the ones that exist on both stores.</p> : null}
-        {!create && pricesDiffer ? <p className="send-note">The two stores currently have different prices. Saving both stores writes the price below to each one.</p> : null}
-        {!create && arabicDiffer ? <p className="send-note">The two stores currently have different Arabic names. Click a store card to load that store, or save both to write the Arabic fields below to each one.</p> : null}
+            ) : null}
+            <nav className="pe-nav" aria-label="Product sections">
+              {SECTIONS.map(([id, label]) => (
+                <button key={id} type="button" className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} onClick={() => { setSection(id); setError(''); }}>
+                  <span>{label}</span>
+                  {!loading && requiredMissing[id] ? <i className="pe-dot" title="Required" /> : sectionStatus[id] ? <small>{sectionStatus[id]}</small> : null}
+                </button>
+              ))}
+            </nav>
+          </aside>
 
-        <div className="tabs filter-chips">
-          {(create || (details.store1920?.id && details.hamody?.id)) ? <button type="button" className={target === 'both' ? 'active' : ''} onClick={() => chooseTarget('both')}>Both stores</button> : null}
-          {(create || details.store1920?.id) ? <button type="button" className={target === 'store1920' ? 'active' : ''} onClick={() => chooseTarget('store1920')}>Store1920 only</button> : null}
-          {(create || details.hamody?.id) ? <button type="button" className={target === 'hamody' ? 'active' : ''} onClick={() => chooseTarget('hamody')}>Hamody only</button> : null}
-        </div>
+          <div className="pe-main" ref={scrollRef}>
+            {loading ? <p className="pe-loading">{create ? 'Loading categories…' : 'Loading product details…'}</p> : null}
+            {!loading && editable && aiOpen ? (
+              <div className="pe-ai">
+                <div className="pe-ai-text">
+                  <b>AI Auto Fill</b>
+                  <p>Reads up to 12 product images and fills English and Arabic details. SKU, price and stock stay as they are.</p>
+                </div>
+                <textarea rows="2" aria-label="Notes for AI" value={aiNote} disabled={aiLoading} onChange={(event) => setAiNote(event.target.value)} placeholder="Optional notes: material, warranty, package contents…" />
+                <div className="pe-inline">
+                  <button className="btn" type="button" disabled={loading || saving || uploading || aiLoading} onClick={runAutofill}>
+                    {aiLoading ? 'Auto filling…' : 'Auto Fill With AI'}
+                  </button>
+                  {!form.images.length ? <button type="button" className="pe-link" onClick={() => setSection('media')}>Add photos first</button> : <span className="pe-hint">{Math.min(form.images.length, 12)} of {form.images.length} images will be used</span>}
+                </div>
+              </div>
+            ) : null}
+            {aiStatus ? <p className={`pe-status${aiLoading ? ' busy' : ''}`} role="status">{aiStatus}</p> : null}
 
-        <div className="ai-autofill">
-          <b>AI Auto Fill</b>
-          <p>Upload a product image, then fill English and Arabic details from that photo. SKU, price, and stock stay the same. Review before you save.</p>
-          <textarea
-            rows="2"
-            value={aiNote}
-            disabled={aiLoading}
-            onChange={(event) => setAiNote(event.target.value)}
-            placeholder="Optional: material, warranty, package contents..."
-          />
-          {aiStatus ? <p>{aiStatus}</p> : null}
-          <button className="btn" type="button" disabled={loading || saving || uploading || aiLoading} onClick={runAutofill}>
-            {aiLoading ? 'Auto filling…' : 'Auto Fill With AI'}
-          </button>
-        </div>
-        </> : null}
+            {!loading && !create && bothListed && section === 'basics' && arabicDiffer ? <p className="pe-warn">The two stores have different Arabic names. Choose the store to load on the left.</p> : null}
 
-        <div className="tabs filter-chips edit-jumps">
-          {SECTIONS.map(([id, label]) => (
-            <button key={id} type="button" className={section === id ? 'active' : ''} onClick={() => setSection(id)}>{label}</button>
-          ))}
-        </div>
-
-        <fieldset className="edit-fields" disabled={!editable}>
-        {section === 'basics' ? (
-          <div className="edit-section">
-            <label>
-              <span className="edit-label-row">Product name <TranslateButton englishKey="name" arabicKey="nameAr" kind="name" /></span>
-              <textarea rows="2" value={form.name} onChange={(event) => setField({ name: event.target.value })} />
-            </label>
-            <label>
-              <span className="edit-label-row">Arabic name <TranslateButton englishKey="name" arabicKey="nameAr" kind="name" /></span>
-              <textarea rows="2" dir="rtl" value={form.nameAr} onChange={(event) => setField({ nameAr: event.target.value, showArabic: true })} />
-            </label>
-            <div className="mini-grid">
-              <label>
-                <span className="edit-label-row">Brand <TranslateButton englishKey="brand" arabicKey="brandAr" kind="brand" /></span>
-                <input value={form.brand} onChange={(event) => setField({ brand: event.target.value })} />
-              </label>
-              <label>
-                <span className="edit-label-row">Arabic brand <TranslateButton englishKey="brand" arabicKey="brandAr" kind="brand" /></span>
-                <input dir="rtl" value={form.brandAr} onChange={(event) => setField({ brandAr: event.target.value, showArabic: true })} />
-              </label>
-            </div>
-            <div className="mini-grid">
-              <label>SKU<input value={form.sku} onChange={(event) => setField({ sku: event.target.value })} /></label>
-              <label>Slug<input value={form.slug} onChange={(event) => setField({ slug: event.target.value })} /></label>
-            </div>
-            <div className="mini-grid">
-              <label>Supplier barcode<input value={form.barcode} onChange={(event) => setField({ barcode: event.target.value })} /></label>
-              <label>Supplier
-                <DropDown
-                  ariaLabel="Supplier"
-                  searchable
-                  value={form.supplierName}
-                  onChange={(supplierName) => setField({ supplierName })}
-                  options={[
-                    { value: '', label: 'No supplier' },
-                    ...supplierOptions.map((name) => ({ value: name, label: name })),
-                    ...(form.supplierName && !supplierOptions.includes(form.supplierName)
-                      ? [{ value: form.supplierName, label: form.supplierName }]
-                      : []),
-                  ]}
-                />
-              </label>
-            </div>
-            <div className="mini-grid">
-              <label>Stock<input type="number" value={form.stockQuantity} onChange={(event) => setField({ stockQuantity: event.target.value })} /></label>
-              <label>Units sold<input type="number" value={form.soldCount} onChange={(event) => setField({ soldCount: event.target.value })} /></label>
-            </div>
-            <div className="edit-checks">
-              <label className="check"><input type="checkbox" checked={form.published} onChange={(event) => setField({ published: event.target.checked })} /> Online</label>
-              <label className="check"><input type="checkbox" checked={form.inStock} onChange={(event) => setField({ inStock: event.target.checked })} /> In stock</label>
-              <label className="check"><input type="checkbox" checked={form.fastDelivery} onChange={(event) => setField({ fastDelivery: event.target.checked })} /> Fast delivery</label>
-              <label className="check"><input type="checkbox" checked={form.priceHistoryEnabled} onChange={(event) => setField({ priceHistoryEnabled: event.target.checked })} /> Price history</label>
-              <label className="check"><input type="checkbox" checked={form.freeShippingEligible} onChange={(event) => setField({ freeShippingEligible: event.target.checked })} /> Free shipping</label>
-              <label className="check"><input type="checkbox" checked={form.allowReturn} onChange={(event) => setField({ allowReturn: event.target.checked })} /> Return 7d</label>
-              <label className="check"><input type="checkbox" checked={form.allowReplacement} onChange={(event) => setField({ allowReplacement: event.target.checked })} /> Replace 7d</label>
-              <label className="check"><input type="checkbox" checked={form.codDisabledOutsideUae} onChange={(event) => setField({ codDisabledOutsideUae: event.target.checked })} /> Disable COD outside UAE</label>
-              <label className="check"><input type="checkbox" checked={form.useProductsPath} onChange={(event) => setField({ useProductsPath: event.target.checked })} /> Use /products/ URL</label>
-            </div>
-            <label>Categories
-              <MultiDropDown
-                ariaLabel="Categories"
-                placeholder="Choose categories"
-                values={form.categorySlugs}
-                onChange={(categorySlugs) => setField({ categorySlugs })}
-                options={categoryOptions.filter((item) => item.slug).map((item) => ({
-                  value: item.slug,
-                  label: item.name,
-                  hint: item.nameAr || '',
-                }))}
-              />
-            </label>
-          </div>
-        ) : null}
-
-        {section === 'media' ? (
-          <div className="edit-section">
-            <label>Image aspect ratio
-              <DropDown
-                ariaLabel="Image aspect ratio"
-                value={form.imageAspectRatio}
-                onChange={(imageAspectRatio) => setField({ imageAspectRatio })}
-                options={['1:1', '4:5', '3:4', '16:9'].map((ratio) => ({ value: ratio, label: ratio }))}
-              />
-            </label>
-            <div className="edit-gallery">
-              {form.imageUrls.map((url, index) => (
-                <div key={`${url}-${index}`} className="edit-gallery-item">
-                  <img src={url} alt="" />
-                  <small>Slot {index + 1}{index === 0 ? ' · main' : ''}</small>
-                  <div className="row-actions">
-                    <button type="button" className="btn ghost tiny" disabled={index === 0} onClick={() => {
-                      const images = [...form.images];
-                      const imageUrls = [...form.imageUrls];
-                      [images[index - 1], images[index]] = [images[index], images[index - 1]];
-                      [imageUrls[index - 1], imageUrls[index]] = [imageUrls[index], imageUrls[index - 1]];
-                      setField({ images, imageUrls });
-                    }}>Up</button>
-                    <button type="button" className="btn ghost tiny" disabled={index === form.images.length - 1} onClick={() => {
-                      const images = [...form.images];
-                      const imageUrls = [...form.imageUrls];
-                      [images[index + 1], images[index]] = [images[index], images[index + 1]];
-                      [imageUrls[index + 1], imageUrls[index]] = [imageUrls[index], imageUrls[index + 1]];
-                      setField({ images, imageUrls });
-                    }}>Down</button>
-                    <button type="button" className="btn ghost tiny" onClick={() => setField({
-                      images: form.images.filter((_, itemIndex) => itemIndex !== index),
-                      imageUrls: form.imageUrls.filter((_, itemIndex) => itemIndex !== index),
-                    })}>Remove</button>
+            {!loading ? (
+            <fieldset className="edit-fields" disabled={!editable}>
+            {section === 'basics' ? (
+              <div className="edit-section">
+                {editable && missingArabic.length ? (
+                  <div className="pe-banner">
+                    <span>{missingArabic.length} {missingArabic.length === 1 ? 'field has' : 'fields have'} no Arabic yet.</span>
+                    <button type="button" className="pe-translate" disabled={Boolean(translating.missing)} onClick={() => translate(missingArabic.map((item) => item.key), 'missing')}>
+                      {translating.missing ? 'Translating…' : 'Translate missing fields'}
+                    </button>
+                    {noteFor('missing')}
+                  </div>
+                ) : null}
+                <div className="pe-card">
+                  <h3>Product</h3>
+                  {pair('name', 'Product name', { rows: 2, required: true, placeholder: 'Enter the product name' })}
+                  {pair('brand', 'Brand')}
+                  <div className="pe-field">
+                    <span>Categories{create ? <em className="pe-req">*</em> : null}</span>
+                    <MultiDropDown
+                      ariaLabel="Categories"
+                      placeholder="Choose categories"
+                      values={selectedCategories}
+                      onChange={(categorySlugs) => setField({ categorySlugs: nextCategories(selectedCategories, categorySlugs, parentsBySlug, allowedSlugs) })}
+                      options={categoryOptions.filter((item) => item.slug).map((item) => {
+                        const path = [...(parentsBySlug.get(item.slug) || [])].reverse().map((slug) => categoryNames.get(slug)).join(' › ');
+                        return {
+                          value: item.slug,
+                          label: item.name,
+                          hint: [path ? `In ${path}` : '', item.nameAr || ''].filter(Boolean).join(' · '),
+                        };
+                      })}
+                    />
+                    <p className="pe-hint">{create && target === 'both' ? 'Showing categories that exist on both stores. ' : ''}Parent categories are added automatically.</p>
                   </div>
                 </div>
-              ))}
-            </div>
-            {!form.images.length ? <p className="muted">No product images.</p> : null}
-            <div
-              className={`image-drop ${dragOver ? 'over' : ''}`}
-              role="button"
-              tabIndex={0}
-              onClick={() => { if (!loading && !saving && !uploading) fileInputRef.current?.click(); }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  if (!loading && !saving && !uploading) fileInputRef.current?.click();
-                }
-              }}
-              onDragEnter={(event) => { event.preventDefault(); setDragOver(true); }}
-              onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
-              onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(false);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                setDragOver(false);
-                if (!loading && !saving && !uploading) addImages(event.dataTransfer.files);
-              }}
-            >
-              <strong>{uploading ? 'Uploading images…' : 'Upload product images'}</strong>
-              <span>Click to open the file manager and choose multiple images, or drop files here, or paste with Ctrl+V.</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,video/*"
-                multiple
-                disabled={loading || saving || uploading}
-                onClick={(event) => event.stopPropagation()}
-                onChange={(event) => {
-                  addImages(event.target.files);
-                  event.target.value = '';
-                }}
-              />
-            </div>
-            <label className="check"><input type="checkbox" checked={form.cardVideoPreviewEnabled} onChange={(event) => setField({ cardVideoPreviewEnabled: event.target.checked })} /> Delay video on product cards</label>
-            <label>Delay after video loads (seconds)<input type="number" value={form.cardVideoPreviewDelaySec} onChange={(event) => setField({ cardVideoPreviewDelaySec: event.target.value })} /></label>
-            {create && target === 'both' ? <p className="send-note">Images upload to Store1920, then the same pictures are added to Hamody.</p> : null}
-            {!create && target === 'both' ? <p className="send-note">Images and slug stay with the store you loaded. Saving both stores updates names, Arabic, prices, stock, descriptions, and SEO on both.</p> : null}
-          </div>
-        ) : null}
 
-        {section === 'pricing' ? (
-          <div className="edit-section">
-            <div className="mini-grid">
-              <label>Sale price<input type="number" step="0.01" value={form.price} onChange={(event) => setField({ price: event.target.value })} /></label>
-              <label>Regular price<input type="number" step="0.01" value={form.compareAt} onChange={(event) => setField({ compareAt: event.target.value })} /></label>
-            </div>
-            <label>Product cost<input type="number" step="0.01" value={form.costPrice} onChange={(event) => setField({ costPrice: event.target.value })} /></label>
-            <div className="mini-grid">
-              <label>Arabic sale price<input dir="rtl" value={form.priceAr} onChange={(event) => setField({ priceAr: event.target.value })} /></label>
-              <label>Arabic regular price<input dir="rtl" value={form.AEDAr} onChange={(event) => setField({ AEDAr: event.target.value })} /></label>
-            </div>
-            <button type="button" className="btn ghost" onClick={() => setField({ priceAr: arabicPrice(form.price), AEDAr: arabicPrice(form.compareAt), showArabic: true })}>Translate all prices to Arabic</button>
-          </div>
-        ) : null}
-
-        {section === 'english' ? (
-          <div className="edit-section">
-            <label>
-              <span className="edit-label-row">Short description <TranslateButton englishKey="shortDescription" arabicKey="shortDescriptionAr" kind="description" /></span>
-              <textarea rows="4" value={form.shortDescription} onChange={(event) => setField({ shortDescription: event.target.value })} />
-            </label>
-            <label>
-              <span className="edit-label-row">2nd short description <TranslateButton englishKey="shortDescription2" arabicKey="shortDescription2Ar" kind="description" /></span>
-              <textarea rows="3" value={form.shortDescription2} onChange={(event) => setField({ shortDescription2: event.target.value })} />
-            </label>
-            <label>
-              <span className="edit-label-row">About this item title <TranslateButton englishKey="aboutThisItemTitle" arabicKey="aboutThisItemTitleAr" kind="name" /></span>
-              <input value={form.aboutThisItemTitle} onChange={(event) => setField({ aboutThisItemTitle: event.target.value })} />
-            </label>
-            <div className="mini-grid">
-              <label>Description tab<input value={form.descriptionTabTitle} onChange={(event) => setField({ descriptionTabTitle: event.target.value })} /></label>
-              <label>Specification tab<input value={form.specificationTabTitle} onChange={(event) => setField({ specificationTabTitle: event.target.value })} /></label>
-            </div>
-            <label>
-              <span className="edit-label-row">Full description <TranslateButton englishKey="description" arabicKey="descriptionAr" kind="description" /></span>
-              <textarea rows="8" value={form.description} onChange={(event) => setField({ description: event.target.value })} />
-            </label>
-          </div>
-        ) : null}
-
-        {section === 'arabic' ? (
-          <div className="edit-section">
-            <div className="row-actions">
-              <button type="button" className="btn ghost" onClick={() => setField({ showArabic: !form.showArabic })}>{form.showArabic ? 'Hide Arabic' : 'Enable Arabic'}</button>
-            </div>
-            {form.showArabic ? (
-              <div className="edit-section" dir="rtl">
-                <label>
-                  <span className="edit-label-row">الاسم العربي <TranslateButton englishKey="name" arabicKey="nameAr" kind="name" /></span>
-                  <textarea rows="2" value={form.nameAr} onChange={(event) => setField({ nameAr: event.target.value })} />
-                </label>
-                <label>
-                  <span className="edit-label-row">العلامة التجارية <TranslateButton englishKey="brand" arabicKey="brandAr" kind="brand" /></span>
-                  <input value={form.brandAr} onChange={(event) => setField({ brandAr: event.target.value })} />
-                </label>
-                <label>
-                  <span className="edit-label-row">وصف مختصر <TranslateButton englishKey="shortDescription" arabicKey="shortDescriptionAr" kind="description" /></span>
-                  <textarea rows="4" value={form.shortDescriptionAr} onChange={(event) => setField({ shortDescriptionAr: event.target.value })} />
-                </label>
-                <label>
-                  <span className="edit-label-row">الوصف المختصر الثاني <TranslateButton englishKey="shortDescription2" arabicKey="shortDescription2Ar" kind="description" /></span>
-                  <textarea rows="3" value={form.shortDescription2Ar} onChange={(event) => setField({ shortDescription2Ar: event.target.value })} />
-                </label>
-                <label>
-                  <span className="edit-label-row">عنوان عن هذا المنتج <TranslateButton englishKey="aboutThisItemTitle" arabicKey="aboutThisItemTitleAr" kind="name" /></span>
-                  <input value={form.aboutThisItemTitleAr} onChange={(event) => setField({ aboutThisItemTitleAr: event.target.value })} />
-                </label>
-                <div className="mini-grid">
-                  <label>تبويب الوصف<input value={form.descriptionTabTitleAr} onChange={(event) => setField({ descriptionTabTitleAr: event.target.value })} /></label>
-                  <label>تبويب المواصفات<input value={form.specificationTabTitleAr} onChange={(event) => setField({ specificationTabTitleAr: event.target.value })} /></label>
-                </div>
-                <label>
-                  <span className="edit-label-row">الوصف الكامل <TranslateButton englishKey="description" arabicKey="descriptionAr" kind="description" /></span>
-                  <textarea rows="8" value={form.descriptionAr} onChange={(event) => setField({ descriptionAr: event.target.value })} />
-                </label>
-              </div>
-            ) : <p className="muted">Arabic fields are hidden. Enable Arabic to edit the Store1920 and Hamody Arabic details.</p>}
-          </div>
-        ) : null}
-
-        {section === 'specs' ? (
-          <div className="edit-section">
-            <label className="check"><input type="checkbox" checked={form.specTableEnabled} onChange={(event) => setField({ specTableEnabled: event.target.checked })} /> Spec table enabled</label>
-            <div className="mini-grid">
-              <label>Spec table title<input value={form.specTableTitle} onChange={(event) => setField({ specTableTitle: event.target.value })} /></label>
-              <label>Arabic spec title<input dir="rtl" value={form.specTableTitleAr} onChange={(event) => setField({ specTableTitleAr: event.target.value })} /></label>
-            </div>
-            <label>Spec rows<textarea rows="6" value={form.specTableRowsText} onChange={(event) => setField({ specTableRowsText: event.target.value })} placeholder="Property | Value" /></label>
-            <label>Arabic spec rows<textarea rows="6" dir="rtl" value={form.specTableRowsArText} onChange={(event) => setField({ specTableRowsArText: event.target.value })} placeholder="الخاصية | القيمة" /></label>
-          </div>
-        ) : null}
-
-        {section === 'aplus' ? (
-          <APlusEditor storeId={source} form={form} setField={setField} bothStores={!create && target === 'both'} />
-        ) : null}
-
-        {section === 'seo' ? (
-          <div className="edit-section">
-            <label>Tags<input value={form.tags} onChange={(event) => setField({ tags: event.target.value })} placeholder="tag one, tag two" /></label>
-            <label>Product badges<input value={form.badges} onChange={(event) => setField({ badges: event.target.value })} placeholder="New, Sale" /></label>
-            <label>Meta title<input value={form.seoTitle} onChange={(event) => setField({ seoTitle: event.target.value })} /></label>
-            <div className="mini-grid">
-              <label>H1<input value={form.seoH1} onChange={(event) => setField({ seoH1: event.target.value })} /></label>
-              <label>H1 Arabic<input dir="rtl" value={form.seoH1Ar} onChange={(event) => setField({ seoH1Ar: event.target.value })} /></label>
-            </div>
-            <label>Meta description<textarea rows="3" value={form.seoDescription} onChange={(event) => setField({ seoDescription: event.target.value })} /></label>
-            <label>Meta keywords<input value={form.seoKeywords} onChange={(event) => setField({ seoKeywords: event.target.value })} /></label>
-            <div className="mini-grid">
-              <label>Sold by<input value={form.soldBy} onChange={(event) => setField({ soldBy: event.target.value })} /></label>
-              <label>Delivered by<input value={form.deliveredBy} onChange={(event) => setField({ deliveredBy: event.target.value })} /></label>
-            </div>
-            <label>Payment info<input value={form.paymentInfo} onChange={(event) => setField({ paymentInfo: event.target.value })} /></label>
-          </div>
-        ) : null}
-
-        {section === 'shipping' ? (
-          <div className="edit-section">
-            <div className="mini-grid">
-              <label>HS code<input value={form.hsCode} onChange={(event) => setField({ hsCode: event.target.value })} /></label>
-              <label>Origin country<input value={form.originCountry} onChange={(event) => setField({ originCountry: event.target.value })} /></label>
-            </div>
-            <div className="mini-grid">
-              <label>Weight kg<input type="number" step="0.01" value={form.shippingWeightKg} onChange={(event) => setField({ shippingWeightKg: event.target.value })} /></label>
-              <label>Length cm<input type="number" step="0.01" value={form.lengthCm} onChange={(event) => setField({ lengthCm: event.target.value })} /></label>
-            </div>
-            <div className="mini-grid">
-              <label>Width cm<input type="number" step="0.01" value={form.widthCm} onChange={(event) => setField({ widthCm: event.target.value })} /></label>
-              <label>Height cm<input type="number" step="0.01" value={form.heightCm} onChange={(event) => setField({ heightCm: event.target.value })} /></label>
-            </div>
-            <label>Custom shipping charge<input type="number" step="0.01" value={form.customShippingCharge} onChange={(event) => setField({ customShippingCharge: event.target.value })} /></label>
-            <div className="edit-shipping">
-              {COUNTRIES.map(([code, label]) => (
-                <div key={code} className="mini-grid">
-                  <label>{label} charge<input type="number" step="0.01" value={form.customShippingCharges[code] ?? ''} onChange={(event) => setField({ customShippingCharges: { ...form.customShippingCharges, [code]: event.target.value } })} /></label>
-                  <label>{label} days<input value={form.customShippingDays[code] ?? ''} onChange={(event) => setField({ customShippingDays: { ...form.customShippingDays, [code]: event.target.value } })} /></label>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {section === 'variants' ? (
-          <div className="edit-section">
-            {form.variants.length ? form.variants.map((variant, index) => (
-              <div key={`${variant.sku}-${index}`} className="edit-variant">
-                <label>Variant SKU<input value={variant.sku} onChange={(event) => {
-                  const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, sku: event.target.value } : item);
-                  setField({ variants });
-                }} /></label>
-                <div className="mini-grid">
-                  <label>Sale price<input type="number" step="0.01" value={variant.price} onChange={(event) => {
-                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item);
-                    setField({ variants });
-                  }} /></label>
-                  <label>Regular price<input type="number" step="0.01" value={variant.AED} onChange={(event) => {
-                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, AED: event.target.value } : item);
-                    setField({ variants });
-                  }} /></label>
-                </div>
-                <label>Stock<input type="number" value={variant.stock} onChange={(event) => {
-                  const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, stock: event.target.value } : item);
-                  setField({ variants });
-                }} /></label>
-                <small>{Object.entries(variant.options || {}).map(([key, value]) => `${key}: ${value}`).join(' · ') || variant.title || 'Variant'}</small>
-              </div>
-            )) : <p className="muted">This product has no variants.</p>}
-          </div>
-        ) : null}
-
-        {section === 'bundle' ? (
-          <div className="edit-section">
-            <p className="send-note">Bundle packs and frequently bought together options for this product.</p>
-            <strong>Bundle packs</strong>
-            <p className="muted">Buy 1, Bundle of 2, and other pack sizes customers can choose on the product page.</p>
-            {bulkOnlyPacks() ? bundleVariantIndexes().map(({ variant, index }) => (
-              <div key={`${variant.sku}-${index}`} className="edit-variant">
-                <label>Pack label<input value={variant.options?.bundleTitle || variant.title || ''} onChange={(event) => {
-                  const variants = form.variants.map((item, itemIndex) => itemIndex === index ? {
-                    ...item,
-                    title: event.target.value,
-                    options: { ...(item.options || {}), bundleTitle: event.target.value },
-                  } : item);
-                  setField({ variants });
-                }} /></label>
-                <div className="mini-grid">
-                  <label>Qty<input type="number" value={variant.options?.bundleQty ?? ''} onChange={(event) => {
-                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? {
-                      ...item,
-                      options: { ...(item.options || {}), bundleQty: event.target.value },
-                    } : item);
-                    setField({ variants });
-                  }} /></label>
-                  <label>Sale price<input type="number" step="0.01" value={variant.price} onChange={(event) => {
-                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item);
-                    setField({ variants });
-                  }} /></label>
-                  <label>Regular price<input type="number" step="0.01" value={variant.AED} onChange={(event) => {
-                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? { ...item, AED: event.target.value } : item);
-                    setField({ variants });
-                  }} /></label>
-                  <label>Tag<input value={variant.options?.tag || ''} onChange={(event) => {
-                    const variants = form.variants.map((item, itemIndex) => itemIndex === index ? {
-                      ...item,
-                      options: { ...(item.options || {}), tag: event.target.value },
-                    } : item);
-                    setField({ variants });
-                  }} /></label>
-                </div>
-                <button className="btn ghost tiny" type="button" onClick={() => setField({ variants: form.variants.filter((_, itemIndex) => itemIndex !== index) })}>Remove pack</button>
-              </div>
-            )) : (
-              <>
-                {form.bulkPricing.length ? form.bulkPricing.map((pack, index) => (
-                  <div key={`${pack.qty}-${index}`} className="edit-variant">
-                    <label>Pack label<input value={pack.label} onChange={(event) => {
-                      const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, label: event.target.value } : item);
-                      setField({ bulkPricing });
-                    }} /></label>
-                    <div className="mini-grid">
-                      <label>Qty<input type="number" value={pack.qty} onChange={(event) => {
-                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, qty: event.target.value } : item);
-                        setField({ bulkPricing });
-                      }} /></label>
-                      <label>Sale price<input type="number" step="0.01" value={pack.price} onChange={(event) => {
-                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, price: event.target.value } : item);
-                        setField({ bulkPricing });
-                      }} /></label>
-                      <label>Regular price<input type="number" step="0.01" value={pack.AED} onChange={(event) => {
-                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, AED: event.target.value } : item);
-                        setField({ bulkPricing });
-                      }} /></label>
-                      <label>Tag<input value={pack.tag || ''} onChange={(event) => {
-                        const bulkPricing = form.bulkPricing.map((item, itemIndex) => itemIndex === index ? { ...item, tag: event.target.value } : item);
-                        setField({ bulkPricing });
-                      }} /></label>
-                    </div>
-                    <button className="btn ghost tiny" type="button" onClick={() => setField({ bulkPricing: form.bulkPricing.filter((_, itemIndex) => itemIndex !== index) })}>Remove pack</button>
-                  </div>
-                )) : <p className="muted">No bundle packs yet.</p>}
-              </>
-            )}
-            <button className="btn ghost tiny" type="button" onClick={addBundlePack}>Add pack</button>
-
-            <label className="check">
-              <input type="checkbox" checked={form.enableFBT} onChange={(event) => setField({ enableFBT: event.target.checked })} />
-              Enable frequently bought together
-            </label>
-            {form.enableFBT ? (
-              <>
-                <div className="tabs filter-chips">
-                  {[
-                    ['none', 'No discount'],
-                    ['percent', 'Percentage'],
-                    ['fixed', 'Fixed price'],
-                  ].map(([id, label]) => (
-                    <button key={id} type="button" className={form.fbtPricingMode === id ? 'active' : ''} onClick={() => setField({
-                      fbtPricingMode: id,
-                      fbtBundlePrice: id === 'fixed' ? form.fbtBundlePrice : '',
-                      fbtBundleDiscount: id === 'percent' ? form.fbtBundleDiscount : '',
-                    })}>{label}</button>
-                  ))}
-                </div>
-                {form.fbtPricingMode === 'percent' ? (
-                  <label>Discount %<input type="number" min="0" max="100" step="0.1" value={form.fbtBundleDiscount} onChange={(event) => setField({ fbtBundleDiscount: event.target.value })} /></label>
-                ) : null}
-                {form.fbtPricingMode === 'fixed' ? (
-                  <label>Together price<input type="number" min="0" step="0.01" value={form.fbtBundlePrice} onChange={(event) => setField({ fbtBundlePrice: event.target.value })} /></label>
-                ) : null}
-                <label className="check">
-                  <input type="checkbox" checked={form.fbtSyncMainPrice} onChange={(event) => setField({ fbtSyncMainPrice: event.target.checked })} />
-                  Also update the main price
-                </label>
-                <p className="muted">Selected products {form.fbtProducts.length} / 10. Search uses {STORE_NAMES[source]}. Saving both stores matches the same SKU on the other store.</p>
-                {form.fbtProducts.map((item) => (
-                  <div key={item.id || item.sku} className="bundle-pick">
-                    {item.image ? <img src={item.image} alt="" /> : <div className="product-photo empty" />}
-                    <div>
-                      <b>{item.name}</b>
-                      <small>{item.sku || 'No SKU'} · {money(item.price)}</small>
-                    </div>
-                    <label className="btn ghost tiny aplus-file">
-                      {item.addonIcon ? 'Change icon' : 'Add icon'}
-                      <input type="file" accept="image/*" hidden onChange={async (event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = '';
-                        if (!file) return;
-                        const body = new FormData();
-                        body.append('storeId', source);
-                        body.append('file', file);
-                        const response = await fetch('/api/upload', { method: 'POST', body });
-                        const payload = await response.json().catch(() => ({}));
-                        if (!response.ok || !payload.url) {
-                          setError(payload.error || 'Could not upload icon');
-                          return;
-                        }
-                        setField({
-                          fbtProducts: form.fbtProducts.map((row) => (row.id === item.id && row.sku === item.sku ? { ...row, addonIcon: payload.displayUrl || payload.url } : row)),
-                        });
-                      }} />
+                <div className="pe-card">
+                  <h3>Identifiers & stock</h3>
+                  <div className="pe-grid three">
+                    {field('sku', 'SKU', { required: create })}
+                    {field('barcode', 'Supplier barcode')}
+                    <label className="pe-field"><span>Supplier</span>
+                      <DropDown
+                        ariaLabel="Supplier"
+                        searchable
+                        value={form.supplierName}
+                        onChange={(supplierName) => setField({ supplierName })}
+                        options={[
+                          { value: '', label: 'No supplier' },
+                          ...supplierOptions.map((name) => ({ value: name, label: name })),
+                          ...(form.supplierName && !supplierOptions.includes(form.supplierName)
+                            ? [{ value: form.supplierName, label: form.supplierName }]
+                            : []),
+                        ]}
+                      />
                     </label>
-                    {item.addonIcon ? (
-                      <button className="btn ghost tiny" type="button" onClick={() => setField({
-                        fbtProducts: form.fbtProducts.map((row) => (row.id === item.id && row.sku === item.sku ? { ...row, addonIcon: '' } : row)),
-                      })}>Clear icon</button>
-                    ) : null}
-                    <button className="btn ghost tiny" type="button" onClick={() => setField({ fbtProducts: form.fbtProducts.filter((row) => !(row.id === item.id && row.sku === item.sku)) })}>Remove</button>
+                    {field('stockQuantity', 'Stock', { props: { type: 'number', min: '0' } })}
+                    {field('soldCount', 'Units sold', { props: { type: 'number', min: '0' } })}
+                    <label className="pe-field"><span>Slug</span>
+                      <input value={form.slug} placeholder="Generated from the name" onChange={(event) => setField({ slug: event.target.value })} />
+                    </label>
                   </div>
-                ))}
-                <label>Search bundle products
-                  <input value={fbtQuery} onChange={(event) => setFbtQuery(event.target.value)} placeholder="Search name, SKU, or brand" />
-                </label>
-                <p className="muted">
-                  {fbtQuery.trim().length < 2
-                    ? 'Type at least 2 characters. You can add up to 10 products.'
-                    : fbtSearching
-                      ? 'Searching products…'
-                      : fbtResults.filter((item) => !form.fbtProducts.some((row) => row.sku && row.sku === item.sku)).length
-                        ? `Showing ${fbtResults.filter((item) => !form.fbtProducts.some((row) => row.sku && row.sku === item.sku)).length} matches.`
-                        : 'No matching products found.'}
-                </p>
-                {fbtResults.filter((item) => !form.fbtProducts.some((row) => row.sku && row.sku === item.sku)).map((item) => (
-                  <div key={item.id} className="bundle-pick">
-                    {item.image ? <img src={item.image} alt="" /> : <div className="product-photo empty" />}
+                </div>
+
+                <div className="pe-card">
+                  <h3>Availability & options</h3>
+                  <div className="pe-checks">
+                    {check('published', 'Online')}
+                    {check('inStock', 'In stock')}
+                    {check('fastDelivery', 'Fast delivery')}
+                    {check('freeShippingEligible', 'Free shipping')}
+                    {check('allowReturn', 'Return 7 days')}
+                    {check('allowReplacement', 'Replace 7 days')}
+                    {check('priceHistoryEnabled', 'Price history')}
+                    {check('codDisabledOutsideUae', 'No COD outside UAE')}
+                    {check('useProductsPath', 'Use /products/ URL')}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'media' ? (
+              <div className="edit-section">
+                <div
+                  className={`pe-card${dragOver ? ' over' : ''}`}
+                  onDragOver={(event) => { if (editable && event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragOver(true); } }}
+                  onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragOver(false); }}
+                  onDrop={(event) => {
+                    if (!event.dataTransfer?.types?.includes('Files')) return;
+                    event.preventDefault();
+                    setDragOver(false);
+                    if (!loading && !saving && !uploading) addImages(event.dataTransfer.files);
+                  }}
+                >
+                  <div className="pe-card-head">
                     <div>
-                      <b>{item.name}</b>
-                      <small>{item.sku || 'No SKU'} · {money(item.price)}</small>
+                      <h3>Product images{create ? <em className="pe-req">*</em> : null}</h3>
+                      <p>{form.images.length > 1 && editable ? 'Drag an image to change its order. The first image is the cover.' : 'The first image is used as the cover.'}</p>
                     </div>
-                    <button className="btn tiny" type="button" disabled={form.fbtProducts.length >= 10} onClick={() => setField({ fbtProducts: [...form.fbtProducts, { ...item, addonIcon: '' }] })}>Add</button>
+                    {editable ? <button type="button" className="btn ghost tiny" disabled={saving || uploading} onClick={() => fileInputRef.current?.click()}>{uploading ? 'Uploading…' : '+ Add images'}</button> : null}
                   </div>
-                ))}
-              </>
+                  <MediaGallery ratio={form.imageAspectRatio} images={form.images} urls={form.imageUrls} editable={editable} onChange={(next) => setForm((current) => ({ ...current, ...next, variants: followImageSlots(current, next.images) }))} />
+                  <input
+                    ref={fileInputRef}
+                    className="pe-hidden-file"
+                    type="file"
+                    accept="image/*,video/*"
+                    multiple
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    disabled={loading || saving || uploading}
+                    onChange={(event) => {
+                      addImages(event.target.files);
+                      event.target.value = '';
+                    }}
+                  />
+                  {editable ? (
+                    <div
+                      className={`image-drop${form.images.length ? ' compact' : ''} ${dragOver ? 'over' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => { if (!saving && !uploading) fileInputRef.current?.click(); }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          if (!saving && !uploading) fileInputRef.current?.click();
+                        }
+                      }}
+                    >
+                      <strong>{uploading ? 'Uploading images…' : 'Upload product images'}</strong>
+                      <span>Click to browse, drop files here, or paste with Ctrl+V.</span>
+                    </div>
+                  ) : !form.images.length ? <p className="muted">No product images.</p> : null}
+                  {create && target === 'both' ? <p className="pe-hint">The same pictures are added to both stores.</p> : null}
+                  {!create && target === 'both' ? <p className="pe-hint">Images and slug apply only to {STORE_NAMES[source]}. Other details are saved to both stores.</p> : null}
+                </div>
+                <div className="pe-card">
+                  <h3>Display</h3>
+                  <div className="pe-field">
+                    <span>Image aspect ratio</span>
+                    <div className="pe-segment" role="group" aria-label="Image aspect ratio">
+                      {['1:1', '4:5', '3:4', '16:9'].map((ratio) => (
+                        <button key={ratio} type="button" className={form.imageAspectRatio === ratio ? 'active' : ''} aria-pressed={form.imageAspectRatio === ratio} onClick={() => setField({ imageAspectRatio: ratio })}>{ratio}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="pe-inline">
+                    {check('cardVideoPreviewEnabled', 'Delay video on product cards')}
+                    {form.cardVideoPreviewEnabled ? (
+                      <label className="pe-inline-field">Delay
+                        <input type="number" min="0" value={form.cardVideoPreviewDelaySec} onChange={(event) => setField({ cardVideoPreviewDelaySec: event.target.value })} />
+                        seconds
+                      </label>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'pricing' ? (
+              <div className="edit-section">
+                {!create && pricesDiffer && target === 'both' ? <p className="pe-warn">The stores currently have different prices. Saving to both stores sets these prices on each.</p> : null}
+                <div className="pe-card">
+                  <div className="pe-card-head">
+                    <div>
+                      <h3>Pricing</h3>
+                      <p>Sale price is what customers pay. Regular price is shown crossed out.</p>
+                    </div>
+                    <button type="button" className="btn ghost tiny" disabled={!(price > 0 || regular > 0)} onClick={() => setField({ priceAr: arabicPrice(form.price) || form.priceAr, AEDAr: arabicPrice(form.compareAt) || form.AEDAr })}>Translate all prices</button>
+                  </div>
+                  {pricePair('price', 'priceAr', 'Sale price', create)}
+                  {pricePair('compareAt', 'AEDAr', 'Regular price')}
+                  <div className="pe-grid">
+                    {field('costPrice', 'Product cost (AED)', { props: numberProps })}
+                    <div className="pe-metrics">
+                      <div><small>Discount shown</small><b>{regular > price && price > 0 ? `${Math.round((1 - price / regular) * 100)}%` : '—'}</b></div>
+                      <div><small>Profit per item</small><b className={cost > 0 && price - cost < 0 ? 'pe-bad' : ''}>{cost > 0 && price > 0 ? money(price - cost) : '—'}</b></div>
+                      <div><small>Margin</small><b>{cost > 0 && price > 0 ? `${Math.round(((price - cost) / price) * 100)}%` : '—'}</b></div>
+                    </div>
+                  </div>
+                </div>
+                {packCount ? (
+                  <div className="pe-banner">
+                    <span>This product also has {packCount} multi-buy {packCount === 1 ? 'pack' : 'packs'} with their own prices.</span>
+                    <button type="button" className="pe-link" onClick={() => setSection('bundle')}>Edit packs</button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {section === 'description' ? (
+              <div className="edit-section">
+                <div className="pe-card">
+                  <div className="pe-card-head">
+                    <div>
+                      <h3>Description</h3>
+                      <p>English on the left, Arabic on the right.</p>
+                    </div>
+                    <button type="button" className="btn ghost tiny" disabled={Boolean(translating.description) || saving} onClick={() => translate(DESCRIPTION_KEYS, 'description')}>
+                      {translating.description ? 'Translating…' : 'Translate all to Arabic'}
+                    </button>
+                  </div>
+                  {noteFor('description')}
+                  {pair('shortDescription', 'Short description', { rows: 4 })}
+                  {pair('shortDescription2', 'Second short description', { rows: 3 })}
+                  {pair('aboutThisItemTitle', 'About this item title', { placeholder: 'About this item' })}
+                  {pair('description', 'Full description', { rows: 10 })}
+                  {form.descriptionHtml && form.description === form.descriptionPlain && /<(img|table|ul|ol|h\d|strong|b)\b/i.test(form.descriptionHtml) ? (
+                    <p className="pe-hint">The formatted version of this description is kept unless you edit the text here. Translation keeps the formatting.</p>
+                  ) : null}
+                </div>
+                <div className="pe-card">
+                  <h3>Tab names</h3>
+                  {pair('descriptionTabTitle', 'Description tab', { placeholder: 'Description' })}
+                  {pair('specificationTabTitle', 'Specification tab', { placeholder: 'Specification' })}
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'specs' ? (
+              <div className="edit-section">
+                <div className="pe-card">
+                  <div className="pe-card-head">
+                    <div>
+                      <h3>Specifications</h3>
+                      <p>Shown as a table on the product page.</p>
+                    </div>
+                    {check('specTableEnabled', 'Show table')}
+                  </div>
+                  {form.specTableEnabled ? (
+                    <>
+                      {pair('specTableTitle', 'Table title', { placeholder: 'Specifications' })}
+                      {pair('specTableRowsText', 'Rows')}
+                    </>
+                  ) : <p className="pe-hint">The specification table is hidden.</p>}
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'aplus' ? (
+              <APlusEditor storeId={source} form={form} setField={setField} bothStores={!create && target === 'both'} />
+            ) : null}
+
+            {section === 'seo' ? (
+              <div className="edit-section">
+                <div className="pe-card">
+                  <h3>Search listing</h3>
+                  <div className="pe-seo-preview">
+                    <small>{slugifyValue(form.slug || form.name) || 'product'}</small>
+                    <b>{form.seoTitle || form.name || 'Meta title'}</b>
+                    <p>{form.seoDescription || 'Meta description appears here.'}</p>
+                  </div>
+                  {field('seoTitle', 'Meta title', { count: 60 })}
+                  {field('seoDescription', 'Meta description', { rows: 3, count: 160 })}
+                  {field('seoKeywords', 'Meta keywords', { placeholder: 'keyword one, keyword two' })}
+                  {pair('seoH1', 'H1 heading', { rows: 2 })}
+                </div>
+                <div className="pe-card">
+                  <h3>Tags & selling details</h3>
+                  <div className="pe-grid">
+                    {field('tags', 'Tags', { placeholder: 'tag one, tag two' })}
+                    {field('badges', 'Product badges', { placeholder: 'New, Sale' })}
+                    {field('soldBy', 'Sold by')}
+                    {field('deliveredBy', 'Delivered by')}
+                    {field('paymentInfo', 'Payment info', { wide: true })}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'shipping' ? (
+              <div className="edit-section">
+                <div className="pe-card">
+                  <h3>Package</h3>
+                  <div className="pe-grid four">
+                    {field('shippingWeightKg', 'Weight (kg)', { props: numberProps })}
+                    {field('lengthCm', 'Length (cm)', { props: numberProps })}
+                    {field('widthCm', 'Width (cm)', { props: numberProps })}
+                    {field('heightCm', 'Height (cm)', { props: numberProps })}
+                  </div>
+                  <div className="pe-grid three">
+                    {field('hsCode', 'HS code')}
+                    {field('originCountry', 'Origin country')}
+                    {field('customShippingCharge', 'Custom shipping charge', { props: numberProps })}
+                  </div>
+                </div>
+                <div className="pe-card">
+                  <h3>Shipping by country</h3>
+                  <div className="pe-ship">
+                    <span /><b>Charge</b><b>Days</b>
+                    {COUNTRIES.map(([code, label]) => (
+                      <div key={code} className="pe-ship-row">
+                        <span>{label}</span>
+                        <input aria-label={`${label} charge`} type="number" step="any" min="0" value={form.customShippingCharges[code] ?? ''} onChange={(event) => setField({ customShippingCharges: { ...form.customShippingCharges, [code]: event.target.value } })} />
+                        <input aria-label={`${label} days`} value={form.customShippingDays[code] ?? ''} onChange={(event) => setField({ customShippingDays: { ...form.customShippingDays, [code]: event.target.value } })} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'variants' ? (
+              <div className="edit-section">
+                <div className="pe-card">
+                  <h3>Variants</h3>
+                  {form.variants.length ? (
+                    <div className="pe-variants">
+                      <div className="pe-variant head"><span>Variant</span><span>SKU</span><span>Sale price</span><span>Regular price</span><span>Stock</span></div>
+                      {form.variants.map((variant, index) => (
+                        <div className="pe-variant" key={index}>
+                          <b>{[selectionOf(variant.options), isPack(variant) ? (variant.options.bundleTitle || `${variant.options.bundleQty} pcs`) : ''].filter(Boolean).join(' · ') || variant.title || `Variant ${index + 1}`}</b>
+                          <input aria-label="Variant SKU" value={variant.sku} placeholder={isPack(variant) ? form.sku : undefined} onChange={(event) => updateVariant(index, { sku: event.target.value })} />
+                          <input aria-label="Variant sale price" type="number" step="any" min="0" value={variant.price} onChange={(event) => updateVariant(index, { price: event.target.value })} />
+                          <input aria-label="Variant regular price" type="number" step="any" min="0" value={variant.AED} onChange={(event) => updateVariant(index, { AED: event.target.value })} />
+                          <input aria-label="Variant stock" type="number" min="0" value={variant.stock} onChange={(event) => updateVariant(index, { stock: event.target.value })} />
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="pe-hint">This product has no variants.</p>}
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'bundle' ? (
+              <BundleEditor
+                form={form}
+                setForm={setForm}
+                storeId={source}
+                storeName={STORE_NAMES[source]}
+                productId={details[source]?.id || ''}
+                onError={setError}
+              />
+            ) : null}
+            </fieldset>
+            ) : null}
+
+            {!loading && sectionIndex < SECTIONS.length - 1 ? (
+              <div className="pe-next">
+                {sectionIndex > 0 ? <button type="button" className="pe-link" onClick={() => setSection(SECTIONS[sectionIndex - 1][0])}>← {SECTIONS[sectionIndex - 1][1]}</button> : <span />}
+                <button type="button" className="pe-link" onClick={() => setSection(SECTIONS[sectionIndex + 1][0])}>Next: {SECTIONS[sectionIndex + 1][1]} →</button>
+              </div>
             ) : null}
           </div>
-        ) : null}
-
-        </fieldset>
-
-        <div className="row-actions edit-popup-actions">
-          {editable ? <button className="btn" type="submit" disabled={saving || loading || uploading}>
-            {saving
-              ? (create ? 'Adding…' : 'Saving…')
-              : create
-                ? (target === 'both' ? 'Add to both stores' : `Add to ${STORE_NAMES[target] || 'store'}`)
-                : (target === 'both' ? 'Update both stores' : `Update ${STORE_NAMES[target] || 'store'}`)}
-          </button> : null}
-          <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>{editable ? 'Cancel' : 'Close'}</button>
         </div>
+
+        <footer className="pe-foot">
+          {editable && !loading ? (
+            <div className="pe-target">
+              <span>{create ? 'Add to' : 'Save to'}</span>
+              <div className="pe-segment" role="group" aria-label={create ? 'Add to' : 'Save to'}>
+                {listed.length > 1 ? <button type="button" className={target === 'both' ? 'active' : ''} aria-pressed={target === 'both'} onClick={() => chooseTarget('both')}>Both stores</button> : null}
+                {listed.map((storeId) => <button key={storeId} type="button" className={target === storeId ? 'active' : ''} aria-pressed={target === storeId} onClick={() => chooseTarget(storeId)}>{STORE_NAMES[storeId]}</button>)}
+              </div>
+            </div>
+          ) : null}
+          {error ? <p className="error pe-error" role="alert">{error}</p> : null}
+          <div className="pe-actions">
+            <button className="btn ghost" type="button" disabled={saving} onClick={onClose}>{editable ? 'Cancel' : 'Close'}</button>
+            {editable ? <button className="btn" type="submit" disabled={saving || loading || uploading}>
+              {saving
+                ? (create ? 'Adding…' : 'Saving…')
+                : create
+                  ? (target === 'both' ? 'Add to both stores' : `Add to ${STORE_NAMES[target] || 'store'}`)
+                  : (target === 'both' ? 'Update both stores' : `Update ${STORE_NAMES[target] || 'store'}`)}
+            </button> : null}
+          </div>
+        </footer>
       </form>
     </div>
   );

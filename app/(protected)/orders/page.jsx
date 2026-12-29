@@ -35,6 +35,7 @@ export default function OrdersPage() {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('ALL');
   const [courier, setCourier] = useState('all');
+  const [duplicates, setDuplicates] = useState('all');
   const [timePreset, setTimePreset] = useState('all');
   const [range, setRange] = useState(ANY_TIME);
   const [appliedRange, setAppliedRange] = useState(ANY_TIME);
@@ -56,7 +57,7 @@ export default function OrdersPage() {
   const rangeEnd = fromDubaiInput(range.to);
   const rangeError = rangeStart && rangeEnd && rangeEnd <= rangeStart ? 'The end time must be after the start time.' : '';
   const timeOn = Boolean(appliedRange.from || appliedRange.to);
-  const filtersOn = store !== 'all' || status !== 'ALL' || courier !== 'all' || timePreset !== 'all' || Boolean(search);
+  const filtersOn = store !== 'all' || status !== 'ALL' || courier !== 'all' || duplicates !== 'all' || timePreset !== 'all' || Boolean(search);
 
   function chooseTime(value) {
     setTimePreset(value);
@@ -160,7 +161,7 @@ export default function OrdersPage() {
     if (!ready) return undefined;
     const controller = new AbortController();
     setLoading(true);
-    const params = new URLSearchParams({ store, q: search, status, courier, page: String(page), limit: String(pageSize) });
+    const params = new URLSearchParams({ store, q: search, status, courier, duplicates, page: String(page), limit: String(pageSize) });
     if (appliedRange.from) params.set('from', appliedRange.from);
     if (appliedRange.to) params.set('to', appliedRange.to);
     loadWithProgress(`/api/orders?${params}`, controller.signal)
@@ -181,7 +182,7 @@ export default function OrdersPage() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [ready, store, search, status, courier, appliedRange, page, pageSize, loadWithProgress, failProgress]);
+  }, [ready, store, search, status, courier, duplicates, appliedRange, page, pageSize, loadWithProgress, failProgress]);
 
   async function openOrder(order) {
     setSelected((await reloadOrder(order)) || order);
@@ -240,6 +241,17 @@ export default function OrdersPage() {
             options={COURIER_FILTERS}
           />
         </label>
+        <div className="order-filter-group">
+          <span>Duplicates</span>
+          <FilterChips
+            value={duplicates}
+            onChange={(value) => { setDuplicates(value); setPage(1); }}
+            options={[
+              { value: 'all', label: 'All orders' },
+              { value: 'only', label: 'Duplicate orders' },
+            ]}
+          />
+        </div>
         {filtersOn ? (
           <button
             className="btn ghost"
@@ -248,6 +260,7 @@ export default function OrdersPage() {
               setStore('all');
               setStatus('ALL');
               setCourier('all');
+              setDuplicates('all');
               chooseTime('all');
               setQ('');
               setSearch('');
@@ -279,6 +292,7 @@ export default function OrdersPage() {
           {timeOn ? ` · ${timePreset !== 'custom' ? `${ORDER_TIME_PRESETS.find((item) => item.value === timePreset)?.label} (` : ''}${appliedRange.from ? when(fromDubaiInput(appliedRange.from)) : 'Start'} – ${appliedRange.to ? when(fromDubaiInput(appliedRange.to)) : 'Now'}${timePreset !== 'custom' ? ')' : ''}` : ''}
           {status !== 'ALL' ? ` · ${statusLabel(status)}` : ''}
           {courier !== 'all' ? ` · ${COURIER_FILTERS.find((item) => item.value === courier)?.label}` : ''}
+          {duplicates === 'only' ? ' · Duplicate orders' : ''}
           {search ? ` · “${search}”` : ''}
         </p>
       ) : null}
@@ -292,7 +306,7 @@ export default function OrdersPage() {
         <div className="bulk-bar courier-bulk">
           <span>{picked.length} selected{pickedElsewhere ? ` (${pickedElsewhere} on other pages or filters)` : ''}</span>
           {shippable.length ? <button className="btn tiny" type="button" onClick={() => setShipOrders(shippable)}>{`Send ${shippable.length} to courier`}</button> : null}
-          {labelled.length ? <button className="btn tiny ghost" type="button" disabled={Boolean(billBusy)} onClick={() => openBills(labelled)}>{billBusy === 'bulk' ? 'Loading airway bills…' : labelled.length > 1 ? `Airway bills (${labelled.length}) in 1 PDF` : 'Airway bill (1)'}</button> : null}
+          {labelled.length ? <button className="btn tiny ghost" type="button" disabled={Boolean(billBusy)} onClick={() => openBills(labelled)}>{billBusy === 'bulk' ? (labelled.length > 40 ? 'Queueing airway bills…' : 'Loading airway bills…') : labelled.length > 1 ? `Airway bills (${labelled.length}) in 1 PDF` : 'Airway bill (1)'}</button> : null}
           {pickable.length ? <button className="btn tiny ghost" type="button" onClick={() => setPickupOrders(pickable)}>{`Schedule pickup (${pickable.length})`}</button> : null}
           {sentPicked.length ? <button className="btn tiny" type="button" onClick={() => setManifestFor(sentPicked)}>{`Download manifest (${sentPicked.length})`}</button> : null}
           {!shippable.length && !labelled.length && !pickable.length && !sentPicked.length ? <span>No courier actions for these orders</span> : null}
@@ -349,7 +363,10 @@ export default function OrdersPage() {
                     </td>
                     <td><span className={`pill ${order.storeId}`}>{order.storeName}</span></td>
                     <td className="order-no">#{order.orderNumber || '—'}</td>
-                    <td>{order.customer}<br /><span className="muted">{order.phone}</span></td>
+                    <td>
+                      {order.customer}<br /><span className="muted">{order.phone}</span>
+                      {order.duplicate ? <><br /><span className="status warn dup-tag">Duplicate · {order.duplicate.label}</span></> : null}
+                    </td>
                     <td>{order.paymentMethod || '—'}<br /><span className={`status ${order.isPaid ? 'ok' : 'warn'}`}>{order.isPaid ? 'Paid' : (order.paymentStatus || 'Unpaid')}</span></td>
                     <td><span className={`status ${statusClass(order.status)}`}>{statusLabel(order.status)}</span></td>
                     <td className="courier-cell">
@@ -403,6 +420,7 @@ export default function OrdersPage() {
                 <b>{selected.customer}</b>
                 <small>{selected.phone}{selected.alternatePhone ? ` · ${selected.alternatePhone}` : ''}</small>
                 <small>{selected.email || 'No email'}</small>
+                {selected.duplicate ? <small className="dup-note">Duplicate · {selected.duplicate.label}</small> : null}
               </div>
               <div>
                 <span>Payment</span>

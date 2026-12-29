@@ -705,7 +705,7 @@ export default function ProductsPage() {
         <div className="catalog-toolbar">
           <label>
             Search
-            <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search name, SKU, brand" />
+            <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search name, SKU, variant SKU, brand" />
           </label>
           <label>
             Store
@@ -972,6 +972,17 @@ export default function ProductsPage() {
                               {product.otherStore ? null : <span className={`pill ${product.storeId}`}>{product.storeName}{product.duplicateSku ? '' : ' only'}</span>}
                               {product.duplicateSku ? <span className="status warn">Duplicate SKU</span> : null}
                             </div>
+                            {product.variants?.length ? (
+                              <ul className="variant-hits">
+                                {product.variants.slice(0, 6).map((variant, index) => (
+                                  <li key={`${variant.sku}-${index}`}>
+                                    <b>{variant.sku}</b>{variant.label && variant.label !== variant.sku ? ` · ${variant.label}` : ''}
+                                    <span>{money(variant.price)}, stock {variant.stock}</span>
+                                  </li>
+                                ))}
+                                {product.variants.length > 6 ? <li>+{product.variants.length - 6} more variants</li> : null}
+                              </ul>
+                            ) : null}
                           </div>
                         </div>
                       </td>

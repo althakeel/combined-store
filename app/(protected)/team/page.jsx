@@ -66,11 +66,15 @@ function Permissions({ value, onChange }) {
 }
 
 function MemberModal({ member, onClose, onDone }) {
-  const inviting = !member;
-  const [email, setEmail] = useState(member?.email || '');
+  const creating = !member;
+  const generatedEmail = String(member?.email || '').endsWith('@users.stores.althakeel.com');
+  const [email, setEmail] = useState(generatedEmail ? '' : member?.email || '');
+  const [username, setUsername] = useState(member?.username || '');
   const [name, setName] = useState(member?.name || '');
-  const [permissions, setPermissions] = useState(member?.permissions || allPermissions('view'));
-  const [sendEmail, setSendEmail] = useState(true);
+  const [password, setPassword] = useState('');
+  const [permissions, setPermissions] = useState(member?.permissions || { ...allPermissions('none'), orders: 'edit', inventory: 'edit' });
+  const [requireEmailVerification, setRequireEmailVerification] = useState(Boolean(member?.requireEmailVerification));
+  const [sendEmail, setSendEmail] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -79,10 +83,10 @@ function MemberModal({ member, onClose, onDone }) {
     setBusy(true);
     setError('');
     try {
-      const payload = await team(inviting
-        ? { action: 'invite', email, name, permissions, sendEmail }
-        : { action: 'update', email, name, permissions });
-      onDone(payload, inviting);
+      const payload = await team(creating
+        ? { action: 'create', email, username, name, password, permissions, requireEmailVerification, sendEmail }
+        : { action: 'update', email: member.email, username, name, permissions, requireEmailVerification });
+      onDone(payload, creating);
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -93,19 +97,23 @@ function MemberModal({ member, onClose, onDone }) {
     <div className="send-overlay" onClick={() => { if (!busy) onClose(); }}>
       <form className="send-card team-card" role="dialog" aria-modal="true" aria-labelledby="team-title" onSubmit={save} onClick={(event) => event.stopPropagation()}>
         <p className="send-kicker">Team access</p>
-        <h2 id="team-title">{inviting ? 'Invite a team member' : `Access for ${member.name || member.email}`}</h2>
+        <h2 id="team-title">{creating ? 'Create a user' : `Access for ${member.name || member.username || member.email}`}</h2>
+        <p className="muted">This user can sign in to the dashboard and the warehouse app with the username or email and this password. Warehouse sign-in opens the full warehouse.</p>
         <div className="team-fields">
-          <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" required disabled={!inviting} autoFocus={inviting} /></label>
-          <label>Name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Optional" maxLength={80} /></label>
+          <label>Name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name" maxLength={80} required autoFocus={creating} /></label>
+          <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Optional if email is set" maxLength={32} autoComplete="off" /></label>
+          <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Optional if username is set" disabled={!creating} /></label>
+          {creating ? <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 6 characters" minLength={6} required autoComplete="new-password" /></label> : null}
         </div>
         <Permissions value={permissions} onChange={setPermissions} />
-        {inviting ? (
-          <label className="team-check"><input type="checkbox" checked={sendEmail} onChange={(event) => setSendEmail(event.target.checked)} /> Send an invite email</label>
+        <label className="team-check"><input type="checkbox" checked={requireEmailVerification} disabled={!email} onChange={(event) => setRequireEmailVerification(event.target.checked)} /> Ask this user to verify their email</label>
+        {creating && email ? (
+          <label className="team-check"><input type="checkbox" checked={sendEmail} onChange={(event) => setSendEmail(event.target.checked)} /> Send a welcome email</label>
         ) : null}
         {error ? <p className="error">{error}</p> : null}
         <div className="send-actions">
           <button className="btn ghost" type="button" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className="btn" type="submit" disabled={busy}>{busy ? 'Saving…' : inviting ? 'Invite' : 'Save access'}</button>
+          <button className="btn" type="submit" disabled={busy}>{busy ? 'Saving…' : creating ? 'Create user' : 'Save access'}</button>
         </div>
       </form>
     </div>,
@@ -133,6 +141,13 @@ export default function TeamPage() {
     setNotice({ text, link: payload.link });
   }
 
+  function createNotice(payload) {
+    const member = payload.member;
+    const login = member.username ? `${member.username} or ${member.email}` : member.email;
+    const verify = member.requireEmailVerification ? ' They must verify the email before signing in.' : '';
+    setNotice({ text: `${member.name} can sign in with ${login}.${verify}`, link: '' });
+  }
+
   async function act(action, member, extra = {}) {
     setBusy(member.email);
     setError('');
@@ -156,8 +171,8 @@ export default function TeamPage() {
   return (
     <Shell
       title="Team access"
-      subtitle="Invite people and choose which pages each member can view or edit."
-      actions={<button className="btn" type="button" onClick={() => setModal({})}>+ Invite member</button>}
+      subtitle="Create dashboard and warehouse users, then choose which pages each member can view or edit."
+      actions={<button className="btn" type="button" onClick={() => setModal({})}>+ Create user</button>}
     >
       {error ? <p className="error">{error}</p> : null}
       {notice ? (
@@ -190,8 +205,8 @@ export default function TeamPage() {
                     <div className="team-member">
                       {member.photo ? <img src={member.photo} alt="" referrerPolicy="no-referrer" /> : <span className="avatar">{(member.name || member.email)[0].toUpperCase()}</span>}
                       <div>
-                        <b>{member.name || member.email}</b>
-                        {member.name ? <small>{member.email}</small> : null}
+                        <b>{member.name || member.username || member.email}</b>
+                        <small>{[member.username, member.email.endsWith('@users.stores.althakeel.com') ? '' : member.email].filter(Boolean).join(' · ')}</small>
                       </div>
                     </div>
                   </td>
@@ -238,8 +253,8 @@ export default function TeamPage() {
             setMembers(payload.members);
             setError('');
             setModal(null);
-            if (invited) inviteNotice(payload);
-            else setNotice({ text: `Access saved for ${payload.member.email}.` });
+            if (invited) createNotice(payload);
+            else setNotice({ text: `Access saved for ${payload.member.name || payload.member.email}.` });
           }}
         />
       ) : null}

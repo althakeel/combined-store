@@ -4,10 +4,10 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
 const ERRORS = {
-  'auth/invalid-credential': 'Wrong email or password.',
-  'auth/wrong-password': 'Wrong email or password.',
+  'auth/invalid-credential': 'Wrong email, username, or password.',
+  'auth/wrong-password': 'Wrong email, username, or password.',
   'auth/user-not-found': 'No account uses this email yet. Create a password first.',
-  'auth/invalid-email': 'Enter a valid email address.',
+  'auth/invalid-email': 'Enter a valid email or username.',
   'auth/email-already-in-use': 'This email already has an account. Sign in or reset the password.',
   'auth/weak-password': 'Use a password with at least 6 characters.',
   'auth/too-many-requests': 'Too many attempts. Wait a moment and try again.',
@@ -112,23 +112,26 @@ function LoginForm() {
     event.preventDefault();
     const address = email.trim();
     run('email', async (fb) => {
+      const resolved = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resolve-login', login: address }),
+      });
+      const resolvedPayload = await resolved.json().catch(() => ({}));
+      if (!resolved.ok) throw new Error(resolvedPayload.error || 'Could not check this account.');
+      const loginEmail = resolvedPayload.email || address;
       if (mode === 'reset') {
-        await fb.sendPasswordResetEmail(fb.client, address);
+        if (!loginEmail.includes('@') || loginEmail.endsWith('@users.stores.althakeel.com')) {
+          throw new Error('This username has no inbox. Ask the super admin to reset the password.');
+        }
+        await fb.sendPasswordResetEmail(fb.client, loginEmail);
         setMode('signin');
-        setNotice(`If ${address} has an account, a password reset link is on its way.`);
+        setNotice(`If ${loginEmail} has an account, a password reset link is on its way.`);
         return;
       }
-      if (mode === 'create') {
-        const response = await fetch('/api/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'check-invite', email: address }),
-        });
-        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Could not check this invite.');
-      }
       const { user } = mode === 'create'
-        ? await fb.createUserWithEmailAndPassword(fb.client, address, password)
-        : await fb.signInWithEmailAndPassword(fb.client, address, password);
+        ? await fb.createUserWithEmailAndPassword(fb.client, loginEmail, password)
+        : await fb.signInWithEmailAndPassword(fb.client, loginEmail, password);
       await openDashboard(user);
     });
   };
@@ -137,7 +140,7 @@ function LoginForm() {
   const intro = {
     signin: invite ? 'You have been invited. Sign in with this email to open the dashboard.' : 'Sign in to see both store orders, product lists, and SKU comparison.',
     create: 'Use the email your invite was sent to.',
-    reset: 'We will email you a link to choose a new password.',
+    reset: 'We will email you a link to choose a new password. Username-only accounts need the super admin to set a new password.',
   }[mode];
 
   return (
@@ -165,7 +168,7 @@ function LoginForm() {
         </>
       ) : null}
 
-      <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" aria-label="Email" autoComplete="email" required />
+      <input type="text" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email or username" aria-label="Email or username" autoComplete="username" required />
       {mode !== 'reset' ? (
         <input
           type="password"
