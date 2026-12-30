@@ -1,4 +1,5 @@
 import { packWarehouseOrder } from '@/lib/warehousePack';
+import { resolveWarehouseStoreForContext } from '@/lib/warehouseLookup';
 import { warehouseJson, withWarehouseAuth } from '@/lib/warehouseHttp';
 
 export const runtime = 'nodejs';
@@ -12,8 +13,9 @@ export async function POST(request) {
     if (!orderId && !q) {
       return warehouseJson({ error: 'Provide orderId or q (AWB / order number)' }, 400);
     }
+    const located = await resolveWarehouseStoreForContext(context, { orderId, q });
     const result = await packWarehouseOrder({
-      storeId: context.storeId,
+      storeId: located.storeId || context.storeId,
       orderId,
       q,
       notes: String(body?.notes || '').trim(),

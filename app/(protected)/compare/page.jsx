@@ -88,6 +88,7 @@ export default function ComparePage() {
   const [addingProduct, setAddingProduct] = useState(false);
   const [matchPrice, setMatchPrice] = useState(null);
   const [mergeRows, setMergeRows] = useState(null);
+  const [mergeFocus, setMergeFocus] = useState('');
   const [selectingAll, setSelectingAll] = useState(false);
   const [copyingSku, setCopyingSku] = useState('');
   const [pending, setPending] = useState(null);
@@ -124,6 +125,22 @@ export default function ComparePage() {
         forceRefresh.current = false;
         setData(payload);
         setError((current) => (current === 'Could not load the compare list' ? '' : current));
+        if (payload.detailsReady) return;
+        const detailsParams = new URLSearchParams(params);
+        detailsParams.set('details', '1');
+        return fetch(`/api/compare?${detailsParams}`, { signal: controller.signal, cache: 'no-store' })
+          .then((response) => (response.ok ? response.json() : null))
+          .then((detailsPayload) => {
+            if (controller.signal.aborted || !detailsPayload) return;
+            setData(detailsPayload);
+            setSelected((current) => {
+              const next = { ...current };
+              for (const row of detailsPayload.rows || []) {
+                if (next[row.sku]) next[row.sku] = snapshot(row);
+              }
+              return next;
+            });
+          });
       })
       .catch(() => {
         if (controller.signal.aborted) return;
@@ -145,7 +162,19 @@ export default function ComparePage() {
       const response = await fetch(`/api/compare?${query}`, { cache: 'no-store' });
       if (!response.ok) return;
       const payload = await response.json();
-      if (liveRef.current === query) setData(payload);
+      if (liveRef.current !== query) return;
+      setData((current) => {
+        if (payload.detailsReady || !current?.detailsReady) return payload;
+        const previous = new Map((current.rows || []).map((row) => [row.sku, row.details || []]));
+        return {
+          ...payload,
+          detailsReady: true,
+          stats: { ...payload.stats, detailsMismatch: current.stats?.detailsMismatch ?? payload.stats?.detailsMismatch },
+          counts: { ...payload.counts, details: current.counts?.details ?? payload.counts?.details },
+          detailDiffs: current.detailDiffs || payload.detailDiffs,
+          rows: (payload.rows || []).map((row) => ({ ...row, details: previous.get(row.sku) || row.details || [] })),
+        };
+      });
     } catch {
       // The next stock change refreshes again.
     }
@@ -250,7 +279,7 @@ export default function ComparePage() {
     setSelectingAll(true);
     setError('');
     try {
-      const params = new URLSearchParams({ q: search, match, keys: '1' });
+      const params = new URLSearchParams({ q: search, match, keys: '1', details: '1' });
       const response = await fetch(`/api/compare?${params}`);
       if (response.status === 401) {
         window.location.href = '/login';
@@ -268,13 +297,16 @@ export default function ComparePage() {
     }
   }
 
-  function openMerge(list) {
+  function openMerge(list, group = '') {
     if (!list.length) {
-      setError('Select products whose details are different on the two stores.');
+      setError(group === 'description'
+        ? 'Select products whose descriptions are different on the two stores.'
+        : 'Select products whose details are different on the two stores.');
       return;
     }
     setError('');
     setNotice('');
+    setMergeFocus(group);
     setMergeRows(list);
   }
 
@@ -490,6 +522,9 @@ export default function ComparePage() {
               <button className="btn" type="button" disabled={!selectedDetails.length} onClick={() => openMerge(selectedDetails)}>
                 Merge details{selectedDetails.length ? ` (${selectedDetails.length})` : ''}
               </button>
+              <button className="btn ghost" type="button" disabled={!selectedRows.some((row) => row.both && row.details?.includes('description'))} onClick={() => openMerge(selectedRows.filter((row) => row.both && row.details?.includes('description')), 'description')}>
+                Migrate description
+              </button>
               <button className="btn ghost" type="button" disabled={!selectedPrices.length} onClick={() => openMatchPrice(selectedPrices)}>
                 Make same price{selectedPrices.length ? ` (${selectedPrices.length})` : ''}
               </button>
@@ -574,6 +609,7 @@ export default function ComparePage() {
                             : 'same'}
                         </div>
                       ) : null}
+                      {row.details?.includes('description') ? <span className="status warn">Description different</span> : null}
                     </>
                   ) : <span className="status warn">Only one store</span>}
                 </td>
@@ -585,6 +621,11 @@ export default function ComparePage() {
                     {row.both && row.details?.length ? (
                       <button className="btn tiny ghost" type="button" onClick={() => openMerge([snapshot(row)])}>
                         {editable ? 'Merge details' : 'See differences'}
+                      </button>
+                    ) : null}
+                    {editable && row.both && row.details?.includes('description') ? (
+                      <button className="btn tiny ghost" type="button" onClick={() => openMerge([snapshot(row)], 'description')}>
+                        Migrate description
                       </button>
                     ) : null}
                     {editable && row.both && row.priceMismatch && !row.variantOnly ? (
@@ -663,8 +704,14 @@ export default function ComparePage() {
         <MergeDetailsModal
           rows={mergeRows}
           editable={editable}
-          focusGroup={mergeRows.some((row) => row.details?.includes(focusGroup)) ? focusGroup : ''}
-          onClose={() => setMergeRows(null)}
+          focusGroup={mergeFocus || (mergeRows.some((row) => row.details?.includes(focusGroup)) ? focusGroup : '')}
+          kicker={mergeFocus === 'description' ? 'Migrate description' : ''}
+          title={mergeFocus === 'description'
+            ? (mergeRows.length === 1
+              ? `Migrate description for ${mergeRows[0].name || mergeRows[0].sku}`
+              : `Migrate descriptions for ${mergeRows.length} products`)
+            : ''}
+          onClose={() => { setMergeRows(null); setMergeFocus(''); }}
           onDone={(message, payload) => {
             setNotice(message);
             if (payload?.errors?.length) {
@@ -672,6 +719,7 @@ export default function ComparePage() {
               setError(`Some details could not be merged (${payload.errors.length}): ${first.sku ? `${first.sku}: ` : ''}${first.error}`);
             }
             setMergeRows(null);
+            setMergeFocus('');
             setSelected({});
             reload();
           }}

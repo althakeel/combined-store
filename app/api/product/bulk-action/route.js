@@ -54,6 +54,7 @@ export async function POST(request) {
         stock: body.filters?.stock || 'all',
         published: body.filters?.published || 'all',
         priceCompare: body.filters?.priceCompare || 'all',
+        descriptionCompare: body.filters?.descriptionCompare || 'all',
         belowKind: body.filters?.belowKind || '',
         belowAmount: body.filters?.belowAmount || '',
         category: body.filters?.category || '',

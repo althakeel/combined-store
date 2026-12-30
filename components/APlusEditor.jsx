@@ -147,7 +147,7 @@ export default function APlusEditor({ storeId, form, setField, bothStores }) {
   return (
     <div className="edit-section">
       <p className="muted">Amazon-style A+ modules. Upload images or a PDF for desktop and mobile, and edit the HTML. PDF pages are added as images so the storefront can show them.</p>
-      {bothStores ? <p className="send-note">A+ images and uploads stay with the store you loaded. HTML is saved to both stores when Both stores is selected.</p> : null}
+      {bothStores ? <p className="send-note">A+ images, uploads, and HTML are saved to both stores.</p> : null}
       {error ? <p className="error">{error}</p> : null}
       {busy ? <p className="muted">Uploading A+ files…</p> : null}
 

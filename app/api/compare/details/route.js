@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(request) {
   const body = await request.json().catch(() => ({}));
-  const denied = await authorize('compare', body.preview === true ? undefined : 'edit');
+  const denied = await authorize(['compare', 'products'], body.preview === true ? undefined : 'edit');
   if (denied) return denied;
   try {
     if (body.preview === true) return NextResponse.json(await previewProductDetails(body.item));

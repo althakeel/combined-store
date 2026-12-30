@@ -37,6 +37,7 @@ async function resolveTargets(body, target) {
       stock: filters.stock || 'all',
       published: filters.published || 'all',
       priceCompare: filters.priceCompare || 'all',
+      descriptionCompare: filters.descriptionCompare || 'all',
       belowKind: filters.belowKind || '',
       belowAmount: filters.belowAmount || '',
       category: filters.category || '',

@@ -1,5 +1,5 @@
 import { getStoreDb } from '@/lib/mongo';
-import { findWarehouseOrder, notFoundPayload } from '@/lib/warehouseLookup';
+import { findWarehouseOrderForContext, notFoundPayload } from '@/lib/warehouseLookup';
 import { serializeWarehouseOrderHydrated, serializeWarehouseOrdersHydrated, WAREHOUSE_TRACKING_QUEUE_STATUSES } from '@/lib/warehouseSerialize';
 import { refreshWaslahIfNeeded } from '@/lib/warehouseLive';
 import { bodyLookup, liveFlag, readLookup, warehouseJson, withWarehouseAuth } from '@/lib/warehouseHttp';
@@ -8,15 +8,16 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 async function lookupResponse(context, lookup, live) {
-  const found = await findWarehouseOrder(context.storeId, lookup);
+  const found = await findWarehouseOrderForContext(context, lookup);
   if (!found.order) return warehouseJson(notFoundPayload(lookup, found.wrongStore), 404);
-  const refreshed = await refreshWaslahIfNeeded(context.storeId, found.order, live);
+  const refreshed = await refreshWaslahIfNeeded(found.storeId, found.order, live);
   return warehouseJson({
     success: true,
     mode: 'lookup',
     q: lookup,
+    storeId: found.storeId,
     liveSync: refreshed.liveSync,
-    order: await serializeWarehouseOrderHydrated(context.storeId, refreshed.order),
+    order: await serializeWarehouseOrderHydrated(found.storeId, refreshed.order),
   });
 }
 

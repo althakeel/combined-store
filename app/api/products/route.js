@@ -15,6 +15,7 @@ export async function GET(request) {
     stock: params.get('stock') || 'all',
     published: params.get('published') || 'all',
     priceCompare: params.get('priceCompare') || 'all',
+    descriptionCompare: params.get('descriptionCompare') || 'all',
     belowKind: params.get('belowKind') || '',
     belowAmount: params.get('belowAmount') || '',
     category: params.get('category') || '',

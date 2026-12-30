@@ -15,6 +15,7 @@ export async function GET(request) {
     limit: params.get('limit') || 20,
     refresh: params.get('refresh') || '',
     keys: params.get('keys') === '1',
+    details: params.get('details') || '',
     onProgress,
   }));
 }

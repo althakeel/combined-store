@@ -12,6 +12,7 @@ import { useCanEdit } from '@/components/Access';
 import BulkActionModal from '@/components/BulkActionModal';
 import BulkCategoryModal, { NO_CATEGORY, categoryOptions } from '@/components/BulkCategoryModal';
 import MatchPriceModal from '@/components/MatchPriceModal';
+import MergeDetailsModal from '@/components/MergeDetailsModal';
 import AutofillModal from '@/components/AutofillModal';
 import DropDown from '@/components/DropDown';
 import { money } from '@/lib/format';
@@ -45,6 +46,22 @@ function snapshotProduct(product) {
     otherStore: product.otherStore || null,
     duplicateSku: Boolean(product.duplicateSku),
     storeName: product.storeName,
+    descriptionMismatch: Boolean(product.descriptionMismatch),
+  };
+}
+
+function mergeRowFromProduct(product) {
+  if (!product?.otherStore?.id) return null;
+  const store1920 = product.storeId === 'store1920' ? (product.productId || product.id) : product.otherStore.id;
+  const hamody = product.storeId === 'hamody' ? (product.productId || product.id) : product.otherStore.id;
+  if (!store1920 || !hamody) return null;
+  return {
+    sku: product.sku || '',
+    name: product.name || '',
+    both: true,
+    details: ['description'],
+    store1920: { id: store1920 },
+    hamody: { id: hamody },
   };
 }
 
@@ -113,6 +130,8 @@ export default function ProductsPage() {
   const [stock, setStock] = useState('all');
   const [published, setPublished] = useState('all');
   const [priceCompare, setPriceCompare] = useState('all');
+  const [descriptionCompare, setDescriptionCompare] = useState('all');
+  const [mergeRows, setMergeRows] = useState(null);
   const [belowKind, setBelowKind] = useState('stock');
   const [belowAmount, setBelowAmount] = useState('');
   const [belowSearch, setBelowSearch] = useState('');
@@ -174,6 +193,7 @@ export default function ProductsPage() {
       stock,
       published,
       priceCompare,
+      descriptionCompare,
       belowKind,
       belowAmount: belowSearch,
       ...extra,
@@ -188,6 +208,7 @@ export default function ProductsPage() {
       stock,
       published,
       priceCompare,
+      descriptionCompare,
       belowKind,
       belowAmount: belowSearch,
     };
@@ -227,7 +248,7 @@ export default function ProductsPage() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [ready, store, search, category, stock, published, priceCompare, belowKind, belowSearch, page, reloadKey, loadWithProgress, failProgress]);
+  }, [ready, store, search, category, stock, published, priceCompare, descriptionCompare, belowKind, belowSearch, page, reloadKey, loadWithProgress, failProgress]);
 
   useEffect(() => {
     function refresh() {
@@ -255,7 +276,7 @@ export default function ProductsPage() {
     } catch {
       // The next stock change refreshes again.
     }
-  }, loading || Boolean(editListings || addingProduct || bulkAction || editCategories || matchPrice || autofill || pending || bulkSend || bulkSaving));
+  }, loading || Boolean(editListings || addingProduct || bulkAction || editCategories || matchPrice || mergeRows || autofill || pending || bulkSend || bulkSaving));
 
   const products = data?.products || [];
   const selectedProducts = useMemo(
@@ -616,7 +637,7 @@ export default function ProductsPage() {
     setReloadKey((value) => value + 1);
   }
 
-  const filtersOn = store !== 'all' || Boolean(category) || priceCompare !== 'all' || stock !== 'all' || published !== 'all' || Boolean(q) || belowAmount !== '';
+  const filtersOn = store !== 'all' || Boolean(category) || priceCompare !== 'all' || descriptionCompare !== 'all' || stock !== 'all' || published !== 'all' || Boolean(q) || belowAmount !== '';
   const pendingOther = pending ? otherStoreOf(pending.storeId) : null;
   const bulkCountLabel = bulkScope === 'filtered'
     ? `${data?.total || 0} products in this filter`
@@ -630,6 +651,21 @@ export default function ProductsPage() {
     const hamodyPrice = Number(listingFor(product, 'hamody').price);
     if (Number.isFinite(hamodyPrice) && Number.isFinite(store1920Price) && hamodyPrice > store1920Price) return 'hamody';
     return 'store1920';
+  }
+
+  function openMigrateDescription(list) {
+    const rows = list.map(mergeRowFromProduct).filter(Boolean);
+    if (!rows.length) {
+      setError('Select products whose descriptions are different on the two stores.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    const one = rows.length === 1 ? rows[0] : null;
+    setMergeRows({
+      rows,
+      title: one ? `Migrate description for ${one.name || one.sku}` : `Migrate descriptions for ${rows.length} products`,
+    });
   }
 
   function openMatchPrice(product) {
@@ -762,6 +798,19 @@ export default function ProductsPage() {
                 { value: 'hamody_higher', label: 'Hamody higher' },
                 { value: 'same', label: 'Same price' },
                 { value: 'diff', label: 'Price different' },
+              ]}
+            />
+          </label>
+          <label>
+            Description
+            <DropDown
+              ariaLabel="Description"
+              value={descriptionCompare}
+              onChange={changeFilter(setDescriptionCompare)}
+              options={[
+                { value: 'all', label: 'Any description' },
+                { value: 'same', label: 'Same description' },
+                { value: 'diff', label: 'Description different' },
               ]}
             />
           </label>
@@ -905,6 +954,9 @@ export default function ProductsPage() {
           <button className="btn ghost" type="button" onClick={() => openBulkAction('draft')}>Draft</button>
           <button className="btn ghost" type="button" onClick={() => { setError(''); setNotice(''); setEditCategories(true); }}>Edit categories</button>
           <button className="btn ghost" type="button" onClick={openBulkMatchPrice}>Make same price</button>
+          <button className="btn ghost" type="button" onClick={() => openMigrateDescription(selectedProducts.filter((product) => product.descriptionMismatch))}>
+            Migrate description
+          </button>
           <button className="btn ghost" type="button" onClick={openBulkAutofill}>AI Auto Fill</button>
           <button className={`btn ghost ${toolPanel === 'price' ? 'is-on' : ''}`} type="button" aria-expanded={toolPanel === 'price'} onClick={() => setToolPanel((value) => (value === 'price' ? '' : 'price'))}>
             Change prices
@@ -1043,9 +1095,12 @@ export default function ProductsPage() {
                       ))}
                       <td>
                         {gap == null ? <span className="muted">—</span> : (
-                          <b className={gap === 0 ? '' : gap > 0 ? 'gap-up' : 'gap-down'}>
-                            {gap === 0 ? 'Same' : `${gap > 0 ? '+' : '−'}${money(Math.abs(gap))}`}
-                          </b>
+                          <div className="catalog-gap">
+                            <b className={gap === 0 ? '' : gap > 0 ? 'gap-up' : 'gap-down'}>
+                              {gap === 0 ? 'Same' : `${gap > 0 ? '+' : '−'}${money(Math.abs(gap))}`}
+                            </b>
+                            {product.descriptionMismatch ? <span className="status warn">Description different</span> : null}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -1063,6 +1118,11 @@ export default function ProductsPage() {
                           {product.otherStore && gap != null && gap !== 0 ? (
                             <button className="btn tiny ghost" type="button" onClick={() => openMatchPrice(product)}>
                               Make same price
+                            </button>
+                          ) : null}
+                          {product.otherStore && product.descriptionMismatch ? (
+                            <button className="btn tiny ghost" type="button" onClick={() => openMigrateDescription([product])}>
+                              Migrate description
                             </button>
                           ) : null}
                           {product.duplicateSku ? null : !product.otherStore && product.sku ? (
@@ -1126,6 +1186,27 @@ export default function ProductsPage() {
             setNotice(message);
             if (payload?.errors?.length) setError(`${payload.errors.length} products could not be auto-filled.`);
             setAutofill(null);
+            setSelected({});
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {mergeRows ? (
+        <MergeDetailsModal
+          rows={mergeRows.rows}
+          editable={editable}
+          focusGroup="description"
+          kicker="Migrate description"
+          title={mergeRows.title}
+          onClose={() => setMergeRows(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) {
+              const first = payload.errors[0];
+              setError(`Some descriptions could not be migrated (${payload.errors.length}): ${first.sku ? `${first.sku}: ` : ''}${first.error}`);
+            }
+            setMergeRows(null);
             setSelected({});
             setReloadKey((value) => value + 1);
           }}

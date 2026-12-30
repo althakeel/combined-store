@@ -94,4 +94,4 @@ The super admin account cannot be edited or removed here.
 - It does not create customer shopper accounts
 - It does not replace the Hamody warehouse device key for stock add
 - It does not let a device key pack an order
-- It does not mix Store1920 and Hamody orders on one scan
+- A team scan on the hub can find the order on Store1920 or Hamody

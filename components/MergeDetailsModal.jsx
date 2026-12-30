@@ -43,7 +43,7 @@ function DetailValue({ storeId, value, active }) {
   );
 }
 
-export default function MergeDetailsModal({ rows, editable, focusGroup = '', onClose, onDone }) {
+export default function MergeDetailsModal({ rows, editable, focusGroup = '', kicker = '', title = '', onClose, onDone }) {
   const single = rows.length === 1 ? rows[0] : null;
   const [sourceStore, setSourceStore] = useState('store1920');
   const [mode, setMode] = useState('replace');
@@ -113,8 +113,8 @@ export default function MergeDetailsModal({ rows, editable, focusGroup = '', onC
   return (
     <div className="send-overlay" onClick={() => { if (!saving) onClose?.(); }}>
       <div className="send-card detail-card" role="dialog" aria-modal="true" aria-labelledby="merge-details-title" onClick={(event) => event.stopPropagation()}>
-        <p className="send-kicker">{editable ? 'Merge product details' : 'Product detail differences'}</p>
-        <h2 id="merge-details-title">{single ? single.name || single.sku : `Merge details for ${rows.length} products`}</h2>
+        <p className="send-kicker">{kicker || (editable ? 'Merge product details' : 'Product detail differences')}</p>
+        <h2 id="merge-details-title">{title || (single ? single.name || single.sku : `Merge details for ${rows.length} products`)}</h2>
         <p className="muted">
           {single ? `${single.sku} · ` : ''}Price, stock and published status stay as they are on each store.
         </p>

@@ -628,6 +628,7 @@ tbody tr:hover { background: #f8fbff; }
 .catalog-price.higher b { color: #c2410c; }
 .catalog-price.lower b { color: #0f766e; }
 .catalog-missing { color: #c2410c; font-weight: 800; }
+.catalog-gap { display: grid; gap: 6px; justify-items: start; }
 .gap-up { color: #0f766e; }
 .gap-down { color: #c2410c; }
 

@@ -3,6 +3,7 @@ import {
   formatWarehouseReturnScanResponse,
   lookupWarehouseReturnScan,
 } from '@/lib/warehouseReturn';
+import { resolveWarehouseStoreForContext } from '@/lib/warehouseLookup';
 import { bodyLookup, readLookup, warehouseJson, withWarehouseAuth } from '@/lib/warehouseHttp';
 
 export const runtime = 'nodejs';
@@ -20,7 +21,8 @@ export async function GET(request) {
     const q = readLookup(searchParams);
     const orderId = String(searchParams.get('orderId') || searchParams.get('id') || '').trim();
     if (!q && !orderId) return warehouseJson({ error: 'q or orderId is required' }, 400);
-    const result = await lookupWarehouseReturnScan({ storeId: context.storeId, q, orderId });
+    const located = await resolveWarehouseStoreForContext(context, { orderId, q });
+    const result = await lookupWarehouseReturnScan({ storeId: located.storeId || context.storeId, q, orderId });
     return warehouseJson(formatWarehouseReturnScanResponse(result), result.ok ? 200 : (result.status || 400));
   });
 }
@@ -33,9 +35,10 @@ export async function POST(request) {
     if (!q && !orderId) return warehouseJson({ error: 'q, awb, scan, or orderId is required' }, 400);
     const action = String(body?.action || '').trim().toLowerCase();
     const shouldCollect = action === 'collect' || action === 'confirm' || body?.confirm === true;
+    const located = await resolveWarehouseStoreForContext(context, { orderId, q });
     const result = shouldCollect
       ? await collectWarehouseReturnScan({
-        storeId: context.storeId,
+        storeId: located.storeId || context.storeId,
         orderId,
         q,
         type: body?.type || body?.status || body?.outcome || '',
@@ -45,7 +48,7 @@ export async function POST(request) {
         itemIndexes: parseItemIndexes(body),
         actor: context.actor,
       })
-      : await lookupWarehouseReturnScan({ storeId: context.storeId, orderId, q });
+      : await lookupWarehouseReturnScan({ storeId: located.storeId || context.storeId, orderId, q });
     return warehouseJson(formatWarehouseReturnScanResponse(result), result.ok ? 200 : (result.status || 400));
   });
 }

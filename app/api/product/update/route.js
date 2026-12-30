@@ -16,7 +16,8 @@ export async function POST(request) {
     const errors = [];
     for (const target of targets) {
       try {
-        saved.push(await updateProduct(target.storeId, target.productId, body));
+        const patch = target.patch && typeof target.patch === 'object' ? { ...body, ...target.patch, targets: body.targets } : body;
+        saved.push(await updateProduct(target.storeId, target.productId, patch));
       } catch (error) {
         errors.push({
           storeId: target.storeId,
