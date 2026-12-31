@@ -8,6 +8,12 @@ import DropDown, { MultiDropDown } from '@/components/DropDown';
 import MediaGallery from '@/components/MediaGallery';
 import SpecRows from '@/components/SpecRows';
 import { money } from '@/lib/format';
+import {
+  collectArabicFields,
+  formArabicSource,
+  formPatchFromTranslations,
+  translateBatches,
+} from '@/lib/productArabicFields';
 
 const STORE_NAMES = { store1920: 'Store1920', hamody: 'Hamody' };
 const SECTIONS = [
@@ -464,6 +470,10 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
   const [aiLoading, setAiLoading] = useState(false);
   const [aiNote, setAiNote] = useState('');
   const [aiStatus, setAiStatus] = useState('');
+  const [arOpen, setArOpen] = useState(false);
+  const [arOnlyMissing, setArOnlyMissing] = useState(true);
+  const [arLoading, setArLoading] = useState(false);
+  const [arStatus, setArStatus] = useState('');
 
   useEffect(() => {
     let ignore = false;
@@ -627,6 +637,74 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
       }
     }
     patchForm(storeId, patch);
+  }
+
+  async function translateFormStore(storeId) {
+    const sourceForm = formArabicSource(formFor(storeId));
+    const fields = collectArabicFields(sourceForm, { onlyMissing: arOnlyMissing });
+    const translations = {};
+    for (const batch of translateBatches(fields)) {
+      const response = await fetch('/api/translate-arabic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: batch }),
+      });
+      if (response.status === 401) {
+        window.location.href = '/login';
+        return { ok: false, redirected: true };
+      }
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.translations) {
+        return { ok: false, error: payload.error || 'Could not translate to Arabic' };
+      }
+      Object.assign(translations, payload.translations);
+    }
+    const patch = formPatchFromTranslations(translations, sourceForm, { onlyMissing: arOnlyMissing });
+    if (!Object.keys(patch).length) return { ok: true, filled: false };
+    patchForm(storeId, patch);
+    return { ok: true, filled: true };
+  }
+
+  async function runFullTranslate() {
+    if (arLoading || loading || saving) return;
+    const stores = editingBoth()
+      ? ['store1920', 'hamody'].filter((storeId) => details[storeId]?.id)
+      : [source];
+    const token = loadRef.current;
+    setArLoading(true);
+    setArStatus(stores.length > 1 ? 'Translating both stores to Arabic…' : 'Translating this product to Arabic…');
+    setError('');
+    let filled = 0;
+    let failure = '';
+    try {
+      for (const storeId of stores) {
+        const result = await translateFormStore(storeId);
+        if (result.redirected) return;
+        if (!result.ok) {
+          failure = result.error;
+          break;
+        }
+        if (result.filled) filled += 1;
+      }
+    } catch {
+      failure = 'Could not reach the translator. Try again.';
+    }
+    if (token !== loadRef.current) return;
+    setArLoading(false);
+    if (failure) {
+      setArStatus('');
+      setError(failure);
+      return;
+    }
+    if (!filled) {
+      setArStatus(arOnlyMissing
+        ? 'Arabic is already filled. Choose Replace it with a new translation if you want to replace it.'
+        : 'There is no English text to translate yet.');
+      return;
+    }
+    setArStatus(stores.length > 1
+      ? 'Arabic is filled for both stores. Review it, then click Update both stores.'
+      : 'Arabic is filled. Review it, then click Update.');
   }
 
   function noteId(storeId, id) {
@@ -1402,8 +1480,14 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
           </div>
           {editable ? <button type="button" className={`btn ghost pe-ai-toggle${aiOpen ? ' active' : ''}`} aria-expanded={aiOpen} onClick={() => {
             setAiOpen((open) => !open);
+            if (!aiOpen) setArOpen(false);
             scrollRef.current?.scrollTo?.({ top: 0 });
           }}>✦ AI Auto Fill</button> : null}
+          {editable ? <button type="button" className={`btn ghost pe-ar-toggle${arOpen ? ' active' : ''}`} aria-expanded={arOpen} onClick={() => {
+            setArOpen((open) => !open);
+            if (!arOpen) setAiOpen(false);
+            scrollRef.current?.scrollTo?.({ top: 0 });
+          }}>Translate to Arabic</button> : null}
           <button type="button" className="pe-icon pe-close" aria-label="Close" disabled={saving} onClick={onClose}>×</button>
         </header>
 
@@ -1470,6 +1554,32 @@ export default function ProductEditPanel({ listings, create = false, onClose, on
               </div>
             ) : null}
             {aiStatus ? <p className={`pe-status${aiLoading ? ' busy' : ''}`} role="status">{aiStatus}</p> : null}
+            {!loading && editable && arOpen ? (
+              <div className="pe-ar">
+                <div className="pe-ai-text">
+                  <b>Translate full product to Arabic</b>
+                  <p>Turns the English name, brand, descriptions, specs, A+ content, and prices into Arabic. English stays as it is. Translation is optional until you click Update.</p>
+                </div>
+                <div className="pe-ar-mode" role="radiogroup" aria-label="Arabic that is already filled">
+                  <span>Arabic that is already filled</span>
+                  <label>
+                    <input type="radio" name="pe-ar-mode" checked={arOnlyMissing} disabled={arLoading} onChange={() => setArOnlyMissing(true)} />
+                    Keep it, and fill only the empty Arabic
+                  </label>
+                  <label>
+                    <input type="radio" name="pe-ar-mode" checked={!arOnlyMissing} disabled={arLoading} onChange={() => setArOnlyMissing(false)} />
+                    Replace it with a new translation
+                  </label>
+                </div>
+                <div className="pe-inline">
+                  <button className="btn" type="button" disabled={loading || saving || uploading || arLoading || aiLoading} onClick={runFullTranslate}>
+                    {arLoading ? 'Translating…' : (editingBoth() ? 'Translate both stores' : 'Translate this product')}
+                  </button>
+                  <span className="pe-hint">{editingBoth() ? 'Each store is translated from its own English text.' : 'Review the Arabic fields before saving.'}</span>
+                </div>
+              </div>
+            ) : null}
+            {arStatus ? <p className={`pe-status${arLoading ? ' busy' : ''}`} role="status">{arStatus}</p> : null}
 
             {!loading ? (
             editingBoth() ? (

@@ -472,6 +472,10 @@ tbody tr:hover { background: #f8fbff; }
 .send-product p { margin: 4px 0 0; color: var(--muted); font-size: 13px; font-weight: 700; }
 .send-note { margin: 14px 0 0; color: var(--muted); line-height: 1.45; }
 .send-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.translate-mode { display: grid; gap: 8px; margin-top: 14px; }
+.translate-mode b { font-size: 13px; }
+.translate-mode label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.translate-mode input { width: 16px; height: 16px; margin: 0; flex: none; }
 
 @media (max-width: 1280px) {
   .product-card { grid-template-columns: 1fr; }

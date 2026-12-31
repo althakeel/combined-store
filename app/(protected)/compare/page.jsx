@@ -9,6 +9,7 @@ import SendPriceModal from '@/components/SendPriceModal';
 import ProductEditPanel from '@/components/ProductEditPanel';
 import { useCanEdit } from '@/components/Access';
 import MatchPriceModal from '@/components/MatchPriceModal';
+import TranslateArabicModal from '@/components/TranslateArabicModal';
 import MergeDetailsModal from '@/components/MergeDetailsModal';
 import { detailLabel } from '@/lib/detailGroups';
 import DropDown from '@/components/DropDown';
@@ -88,6 +89,7 @@ export default function ComparePage() {
   const [addingProduct, setAddingProduct] = useState(false);
   const [matchPrice, setMatchPrice] = useState(null);
   const [mergeRows, setMergeRows] = useState(null);
+  const [arabicTranslate, setArabicTranslate] = useState(null);
   const [mergeFocus, setMergeFocus] = useState('');
   const [selectingAll, setSelectingAll] = useState(false);
   const [copyingSku, setCopyingSku] = useState('');
@@ -178,7 +180,7 @@ export default function ComparePage() {
     } catch {
       // The next stock change refreshes again.
     }
-  }, loading || Boolean(editListings || addingProduct || matchPrice || mergeRows || pending || bulkSend));
+  }, loading || Boolean(editListings || addingProduct || matchPrice || mergeRows || arabicTranslate || pending || bulkSend));
 
   const stats = data?.stats;
   const rows = data?.rows || [];
@@ -197,6 +199,41 @@ export default function ComparePage() {
   function reload() {
     setForceRefresh(true);
     setReloadKey((value) => value + 1);
+  }
+
+  function openBulkTranslate() {
+    if (!selectedRows.length) {
+      setError('Select products to translate to Arabic first.');
+      return;
+    }
+    const items = [];
+    for (const row of selectedRows) {
+      const listings = [];
+      if (row.store1920?.id) listings.push({ storeId: 'store1920', productId: row.store1920.id });
+      if (row.hamody?.id) listings.push({ storeId: 'hamody', productId: row.hamody.id });
+      if (!listings.length) continue;
+      items.push({
+        storeId: listings[0].storeId,
+        productId: listings[0].productId,
+        name: row.name || row.sku,
+        sku: row.sku,
+        listings,
+      });
+    }
+    if (!items.length) {
+      setError('Those products could not be matched to a store listing.');
+      return;
+    }
+    if (items.length > 15) {
+      setError('Arabic translation can run for up to 15 products at a time.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setArabicTranslate({
+      items,
+      countLabel: `${items.length} selected product${items.length === 1 ? '' : 's'}.`,
+    });
   }
 
   function openEditor(row) {
@@ -528,6 +565,7 @@ export default function ComparePage() {
               <button className="btn ghost" type="button" disabled={!selectedPrices.length} onClick={() => openMatchPrice(selectedPrices)}>
                 Make same price{selectedPrices.length ? ` (${selectedPrices.length})` : ''}
               </button>
+              <button className="btn ghost" type="button" onClick={openBulkTranslate}>Translate to Arabic</button>
               <button className="btn send" type="button" onClick={openBulkSend}>Send selected to other store</button>
               <ExportExcel kind="compare" selected={selectedRows.map((row) => row.sku)} onError={setError} />
             </>
@@ -694,6 +732,21 @@ export default function ComparePage() {
             setNotice(message);
             if (payload?.errors?.length) setError(`${payload.errors.length} prices could not be matched.`);
             setMatchPrice(null);
+            setSelected({});
+            reload();
+          }}
+        />
+      ) : null}
+
+      {arabicTranslate ? (
+        <TranslateArabicModal
+          items={arabicTranslate.items}
+          countLabel={arabicTranslate.countLabel}
+          onClose={() => setArabicTranslate(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) setError(`${payload.errors.length} listings could not be translated.`);
+            setArabicTranslate(null);
             setSelected({});
             reload();
           }}

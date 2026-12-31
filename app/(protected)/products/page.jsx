@@ -14,6 +14,7 @@ import BulkCategoryModal, { NO_CATEGORY, categoryOptions } from '@/components/Bu
 import MatchPriceModal from '@/components/MatchPriceModal';
 import MergeDetailsModal from '@/components/MergeDetailsModal';
 import AutofillModal from '@/components/AutofillModal';
+import TranslateArabicModal from '@/components/TranslateArabicModal';
 import DropDown from '@/components/DropDown';
 import { money } from '@/lib/format';
 import { DEFAULT_COPY_OPTIONS, otherStoreId } from '@/lib/copyOptions';
@@ -162,6 +163,7 @@ export default function ProductsPage() {
   const [bulkAction, setBulkAction] = useState(null);
   const [matchPrice, setMatchPrice] = useState(null);
   const [autofill, setAutofill] = useState(null);
+  const [arabicTranslate, setArabicTranslate] = useState(null);
   const [selectingAll, setSelectingAll] = useState(false);
   const [toolPanel, setToolPanel] = useState('');
 
@@ -276,7 +278,7 @@ export default function ProductsPage() {
     } catch {
       // The next stock change refreshes again.
     }
-  }, loading || Boolean(editListings || addingProduct || bulkAction || editCategories || matchPrice || mergeRows || autofill || pending || bulkSend || bulkSaving));
+  }, loading || Boolean(editListings || addingProduct || bulkAction || editCategories || matchPrice || mergeRows || autofill || arabicTranslate || pending || bulkSend || bulkSaving));
 
   const products = data?.products || [];
   const selectedProducts = useMemo(
@@ -716,6 +718,37 @@ export default function ProductsPage() {
     });
   }
 
+  function openBulkTranslate() {
+    if (!selectedProducts.length) {
+      setError('Select products to translate to Arabic first.');
+      return;
+    }
+    const seen = new Set();
+    const items = [];
+    for (const product of selectedProducts) {
+      const key = String(product.sku || `${product.storeId}:${product.id}`).trim();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        storeId: product.storeId,
+        productId: product.productId || product.id,
+        name: product.name,
+        sku: product.sku,
+        listings: listingsFromProduct(product),
+      });
+    }
+    if (items.length > 15) {
+      setError('Arabic translation can run for up to 15 products at a time.');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setArabicTranslate({
+      items,
+      countLabel: `${items.length} selected product${items.length === 1 ? '' : 's'}.`,
+    });
+  }
+
   function openBulkMatchPrice() {
     if (bulkScope === 'selected' && !selectedProducts.length) {
       setError('Select products, or switch bulk change to every product in this filter.');
@@ -958,6 +991,7 @@ export default function ProductsPage() {
             Migrate description
           </button>
           <button className="btn ghost" type="button" onClick={openBulkAutofill}>AI Auto Fill</button>
+          <button className="btn ghost" type="button" onClick={openBulkTranslate}>Translate to Arabic</button>
           <button className={`btn ghost ${toolPanel === 'price' ? 'is-on' : ''}`} type="button" aria-expanded={toolPanel === 'price'} onClick={() => setToolPanel((value) => (value === 'price' ? '' : 'price'))}>
             Change prices
           </button>
@@ -1186,6 +1220,21 @@ export default function ProductsPage() {
             setNotice(message);
             if (payload?.errors?.length) setError(`${payload.errors.length} products could not be auto-filled.`);
             setAutofill(null);
+            setSelected({});
+            setReloadKey((value) => value + 1);
+          }}
+        />
+      ) : null}
+
+      {arabicTranslate ? (
+        <TranslateArabicModal
+          items={arabicTranslate.items}
+          countLabel={arabicTranslate.countLabel}
+          onClose={() => setArabicTranslate(null)}
+          onDone={(message, payload) => {
+            setNotice(message);
+            if (payload?.errors?.length) setError(`${payload.errors.length} listings could not be translated.`);
+            setArabicTranslate(null);
             setSelected({});
             setReloadKey((value) => value + 1);
           }}
